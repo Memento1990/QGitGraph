@@ -2698,7 +2698,6 @@ dependencies = [
  "encoding_rs",
  "notify",
  "rfd",
- "semver",
  "serde",
  "serde_json",
  "tauri",

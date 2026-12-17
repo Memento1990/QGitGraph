@@ -7,8 +7,8 @@
   "inputs": {
     "package.json": "46c45e7a70dad18ac762f5219f81cc79b62db3ec20e2b11095e5869717880641",
     "package-lock.json": "a94597fa2511cde009686c8dcbc8a177046d3ea79ee58e0f12123962143f1b06",
-    "src-tauri/Cargo.toml": "9436bcb94a96d1187f6fbcd96b732a4304868256b8a0f69ccb37c52d9c7d22a8",
-    "src-tauri/Cargo.lock": "9689f509fb9caf328ee9789dd2c9b246951abaf469cbc2b52345fa3adcc1b525",
+    "src-tauri/Cargo.toml": "f66b9c2a0a60704f868f610d4d8be5fd216631d5d38a68bee1760049c1f60f69",
+    "src-tauri/Cargo.lock": "ab0fa7a40ae8c58c8813cd2c8c0396fcf2c4bd7e02f38f9da423d94f1683a78c",
     "src/components/SHADCN_LICENSE.txt": "69f84f4ad77be299dbf42d03d7fd862ab3ab05546c6e573c6c7c875b0168a94d",
     "src/styles/workbench.css": "83c874df9a593824118e5dc2680144ee0138aac26629ec8c4f153a879ab500a0"
   },
@@ -11036,7 +11036,7 @@
     }
   ],
   "ownedFiles": {
-    "THIRD_PARTY_NOTICES.md": "9dbe9328c05feaa7d9e6562f54a9b9488a9d99098fa3447c75a2d95216dcb8e4",
+    "THIRD_PARTY_NOTICES.md": "e59b62bde026e4e03b24de51dbcebc9d846bfc10bb18901b6e73b435be232765",
     "notices/cargo/adler2-2.0.1-238207d3c6/NOTICE.md": "2218c30ff2785143868bd61b1d85373c2befec4980965a0583ec127aaa8515e6",
     "notices/cargo/adler2-2.0.1-238207d3c6/files/001-LICENSE-0BSD": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17",
     "notices/cargo/adler2-2.0.1-238207d3c6/files/002-LICENSE-APACHE": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb",

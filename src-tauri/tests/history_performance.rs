@@ -16,6 +16,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 const REQUEST: &str = "history-performance";
 
 struct Fixture {
@@ -30,7 +32,7 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::Builder::new()
             .prefix("qgitgraph-history-performance-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = root.path().join("isolated home");
         let path = root.path().join("仓库 with spaces");

@@ -6,33 +6,24 @@ import { fingerprint, gitExecutable, inside, json, readJson, samePath, sha256, s
 import { safeRelative } from './release.mjs';
 
 // These are path boundaries, not permission to recursively package a worktree.
-// In particular, only the one seed input is public under designs/.
-export const BASELINE_SOURCE = 'designs/repository-interactions-vue/FEATURE-COMPARISON.md';
 export const SOURCE_ENTRIES = Object.freeze([
   'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts', 'vitest.config.ts', 'index.html',
   'LICENSE', 'README.md', 'SECURITY.md', 'THIRD_PARTY_NOTICES.md', 'AGENTS.md', '.gitignore', '.gitattributes', 'src', 'tests', 'scripts', 'docs', 'notices',
   'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', 'src-tauri/build.rs', 'src-tauri/tauri.conf.json',
   'src-tauri/src', 'src-tauri/tests', 'src-tauri/icons', 'src-tauri/capabilities', 'src-tauri/permissions',
-  'tools/taskboard/README.md', 'tools/taskboard/cli.mjs', 'tools/taskboard/core.mjs', 'tools/taskboard/seed.mjs',
-  'tools/taskboard/server.mjs', 'tools/taskboard/store.mjs', 'tools/taskboard/启动任务看板.cmd',
-  'tools/taskboard/public', 'tools/taskboard/tests', BASELINE_SOURCE,
 ]);
 const sourceDirectories = new Set(['src', 'tests', 'scripts', 'docs', 'notices', 'src-tauri/src', 'src-tauri/tests', 'src-tauri/icons', 'src-tauri/capabilities', 'src-tauri/permissions']);
-const taskboardPublic = new Set(['index.html', 'styles.css', 'app.js', 'protocol.js', 'protocol.mjs', 'protocol.json']);
 const forbiddenDirectories = new Set(['node_modules', 'target', '.git', 'artifacts', 'release', 'dist', '.zcode', '.local', '.cache', '.env', 'gen', 'backup', 'backups', 'tmp', 'temp', 'logs', 'test-evidence', 'usage', 'userusage', 'screenshots', 'screenshot']);
 export const CANDIDATE_MANIFEST = '.qgitgraph-source-candidate.json';
 export const MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 
 export function isSourcePath(path) {
-  return SOURCE_ENTRIES.includes(path) && !sourceDirectories.has(path) && !['tools/taskboard/public', 'tools/taskboard/tests'].includes(path)
-    || [...sourceDirectories].some(entry => path.startsWith(`${entry}/`))
-    || path.startsWith('tools/taskboard/tests/') && /\.mjs$/.test(path)
-    || path.startsWith('tools/taskboard/public/') && taskboardPublic.has(path.slice('tools/taskboard/public/'.length));
+  return SOURCE_ENTRIES.includes(path) && !sourceDirectories.has(path)
+    || [...sourceDirectories].some(entry => path.startsWith(`${entry}/`));
 }
 export function assertPublicSourcePath(path) {
   safeRelative(path);
   assert(!path.split('/').some(part => forbiddenDirectories.has(part.toLowerCase())) && !/(?:^|\/)screenshot[^/]*(?:\/|$)/i.test(path), `Excluded output in public source: ${path}`);
-  assert(!/^tools\/taskboard\/data(?:\/|$)/i.test(path), `Private taskboard state in public source: ${path}`);
   assert(!/(?:^|\/)(?:\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)|credentials(?:\.[^/]*)?|state(?:-unreadable[^/]*)?\.json|sample-plan\.private\.json)$|\.(?:pfx|p12|pem|key|bak|log|jsonl)$/i.test(path), `Private filename in public source: ${path}`);
   assert(isSourcePath(path), `Path outside public source allowlist: ${path}`);
   return path;
@@ -72,9 +63,11 @@ async function diskBytes(root, path) {
   assert(bytes.length <= MAX_SOURCE_BYTES, `Unexpectedly large source file: ${path}`);
   return bytes;
 }
-function snapshot(contents, source, stagedPaths = []) {
+function snapshot(contents, source, stagedChanges = []) {
   const files = validateManifest({ schemaVersion: 1, kind: 'reviewed-source-manifest', files: [...contents].map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: sha256(bytes) })) });
-  return { files, contents, source: { ...source, treeSha256: treeHash(files) }, stagedPaths };
+  // Keep the original string-path inventory for callers; only actual Git diff
+  // metadata may distinguish a removal from an addition/modification.
+  return { files, contents, source: { ...source, treeSha256: treeHash(files) }, stagedPaths: stagedChanges.map(change => change.path), stagedChanges };
 }
 async function reviewedSnapshot(root, reviewedManifest) {
   await regularDirectory(root);
@@ -100,18 +93,29 @@ async function indexSnapshot(root) {
   const git = gitReader(root);
   assert(samePath(git(['rev-parse', '--show-toplevel']).toString('utf8').trim(), root), 'Source root must be the repository top level.');
   const index = git(['ls-files', '--stage', '--full-name', '-z']);
-  const stagedPaths = git(['diff', '--cached', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv']).toString('utf8').split('\0').filter(Boolean);
-  const contents = new Map(); const entries = [];
+  const staged = () => git(['diff', '--cached', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv']);
+  const stagedDiff = staged(), fields = stagedDiff.toString('utf8').split('\0');
+  assert.equal(fields.pop(), '', 'Incomplete staged Git path metadata.');
+  assert.equal(fields.length % 2, 0, 'Invalid staged Git path metadata.');
+  const stagedChanges = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    const status = fields[index], path = fields[index + 1];
+    assert(/^[ACDMRTUXB]$/.test(status) && path, 'Invalid staged Git change.');
+    stagedChanges.push({ path, status });
+  }
+  const contents = new Map(); const entries = [], indexedPaths = new Set();
   for (const record of index.toString('utf8').split('\0').filter(Boolean)) {
     const match = /^(\d+) ([a-f0-9]+) (\d)\t([\s\S]+)$/.exec(record);
     assert(match, 'Invalid Git index entry.');
     const [, mode, oid, stage, path] = match;
+    indexedPaths.add(path);
     if (!isSourcePath(path)) continue;
     assertPublicSourcePath(path);
     assert.equal(stage, '0', `Unmerged public source index entry: ${path}`);
     assert(['100644', '100755'].includes(mode), `Source archive refuses links/gitlinks: ${path}`);
     entries.push({ path, oid });
   }
+  for (const { path, status } of stagedChanges) if (status === 'D') assert(!indexedPaths.has(path), `Staged deletion still exists in the Git index: ${path}`);
   if (entries.length) {
     const input = Buffer.from(`${entries.map(file => file.oid).join('\n')}\n`);
     // Two bounded batch reads avoid a subprocess per source file, while checking
@@ -139,7 +143,8 @@ async function indexSnapshot(root) {
     assert.equal(offset, batch.length, 'Unexpected source blob batch output.');
   }
   assert(index.equals(git(['ls-files', '--stage', '--full-name', '-z'])), 'Git index changed during source snapshot.');
-  return snapshot(contents, { kind: 'git-index', indexSha256: sha256(index) }, stagedPaths);
+  assert(stagedDiff.equals(staged()), 'Staged Git changes changed during source snapshot.');
+  return snapshot(contents, { kind: 'git-index', indexSha256: sha256(index) }, stagedChanges);
 }
 async function assertIsolatedCandidate(root) {
   await regularDirectory(root);

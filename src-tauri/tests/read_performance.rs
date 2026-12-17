@@ -16,6 +16,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 const FILE: &str = "tracked 中文[1].txt";
 const CONTENT_LIMIT: usize = 2 * 1024 * 1024;
 const PATCH_LIMIT: usize = 4 * 1024 * 1024;
@@ -33,7 +35,7 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::Builder::new()
             .prefix("qgitgraph-read-performance-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = root.path().join("isolated home");
         let path = root.path().join("repo 中文");

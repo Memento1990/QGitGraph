@@ -6,10 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import ts from 'typescript';
 import SettingsSfc from '../src/components/SettingsDialog.vue';
-import UpdatesSfc from '../src/components/UpdatesDialog.vue';
-import { createPreferencesDraft, importSettingLabel, officialVueReleaseUrl, SETTINGS_SECTIONS, SETTINGS_SPECS, settingsLocale, validateVueRelease, type SettingsDialogProps, type SettingsSave } from '../src/controllers/preferences';
-import { DEFAULT_SETTINGS, type GithubUpdateInfo, type Host, type Repository } from '../src/shared/protocol';
-import { initI18n, resolveText, setLanguage } from '../src/lib/i18n';
+import { createPreferencesDraft, importSettingLabel, SETTINGS_SECTIONS, SETTINGS_SPECS, settingsLocale, type SettingsDialogProps, type SettingsSave } from '../src/controllers/preferences';
+import { DEFAULT_SETTINGS, type Host, type Repository } from '../src/shared/protocol';
+import { initI18n, resolveText } from '../src/lib/i18n';
 import { prepareConfigImport } from '../src/lib/settings-schema';
 import { label } from '../src/i18n/settings';
 
@@ -39,7 +38,6 @@ function clientComponent(component: Component, file: string): Component {
   return target as Component;
 }
 const SettingsDialog = clientComponent(SettingsSfc, '../src/components/SettingsDialog.vue');
-const UpdatesDialog = clientComponent(UpdatesSfc, '../src/components/UpdatesDialog.vue');
 
 interface TestNode { type: string; text: string; props: Record<string, unknown>; children: TestNode[]; parent: TestNode | null }
 function node(type: string, text = ''): TestNode { return { type, text, props: {}, children: [], parent: null }; }
@@ -85,22 +83,17 @@ async function section(root: TestNode, name: string): Promise<void> { event(find
 async function settle(): Promise<void> { for (let index = 0; index < 8; index++) await nextTick(); }
 function deferred<T>() { let resolve!: (value: T) => void, reject!: (reason: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 const repo: Repository = { id: 'fixture-repo', name: 'Literal 保存 / Apply', path: '/fixture', gitDir: '.git', commonDir: '.git', branch: 'main', head: null, bare: false, trusted: true };
-const available = (patch: Partial<GithubUpdateInfo> = {}): GithubUpdateInfo => ({ status: 'available', currentVersion: '0.3.0', latestVersion: '0.4.0', releaseTag: 'v0.4.0', releaseUrl: 'https://github.com/Memento1990/QGitGraph/releases/tag/v0.4.0', publishedAt: '2026-11-23T10:00:00Z', releaseNotes: 'Release notes', notesTruncated: false, ...patch });
 function host() {
   return {
     saveState: vi.fn(async () => undefined), importConfig: vi.fn(async () => null), exportConfig: vi.fn(async () => true),
     diagnostics: vi.fn(async () => ({ appVersion: '0.3.0', gitVersion: 'git version 2.50', gitPath: '/fixture/git', platform: 'test platform', hostMode: 'desktop' as const, configDirectory: '/fixture/config', warnings: ['Literal 保存 / Apply'], performanceEnabled: true })),
-    checkForUpdates: vi.fn(async () => available()), openUrl: vi.fn(async () => undefined), action: vi.fn(async () => undefined),
+    openUrl: vi.fn(async () => undefined), action: vi.fn(async () => undefined),
   };
 }
 function settings(overrides: Partial<SettingsDialogProps> = {}) {
   const bridge = host(), saves: SettingsSave[] = [], resets: unknown[] = [], scopes: unknown[] = [], opens: unknown[] = [];
   const instance = mount(SettingsDialog, { open: true, settings: structuredClone(DEFAULT_SETTINGS), globalSettings: structuredClone(DEFAULT_SETTINGS), repo, scope: 'global', host: bridge as unknown as Host, ...overrides, onSave: (value: SettingsSave) => saves.push(value), onReset: (value: unknown) => resets.push(value), onScope: (value: unknown) => scopes.push(value), 'onUpdate:open': (value: unknown) => opens.push(value) });
   return { ...instance, bridge, saves, resets, scopes, opens };
-}
-function updates(overrides: Record<string, unknown> = {}) {
-  const bridge = host(), opens: unknown[] = [];
-  return { ...mount(UpdatesDialog, { open: true, host: bridge as unknown as Host, language: 'en', currentVersion: '0.3.0', ...overrides, 'onUpdate:open': (value: unknown) => opens.push(value) }), bridge, opens };
 }
 beforeEach(() => { initI18n('en', []); vi.stubGlobal('navigator', { languages: ['en-US'], language: 'en-US' }); vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Dialogs must not call fetch'); })); });
 afterEach(() => { for (const app of mounted.splice(0)) app.unmount(); initI18n('en', []); vi.unstubAllGlobals(); });
@@ -161,7 +154,7 @@ describe('formal Vue settings schema and drafts', () => {
 describe('SettingsDialog real Vue rendering and event contract', () => {
   it('opens without requests or writes and renders every settings control with localized visible and ARIA labels', async () => {
     const { root, bridge, props } = settings();
-    expect(bridge.saveState).not.toHaveBeenCalled(); expect(bridge.checkForUpdates).not.toHaveBeenCalled(); expect(bridge.diagnostics).not.toHaveBeenCalled();
+    expect(bridge.saveState).not.toHaveBeenCalled(); expect(bridge.diagnostics).not.toHaveBeenCalled();
     for (const group of SETTINGS_SECTIONS) {
       await section(root, group.id);
       for (const spec of group.specs) expect(setting(root, spec.key).props['aria-label']).toBe(resolveText(label(spec.key), 'en'));
@@ -257,66 +250,10 @@ describe('SettingsDialog real Vue rendering and event contract', () => {
     bridge.exportConfig.mockRejectedValueOnce(new Error('Export unavailable')); await click(root, 'export-settings'); expect(content(root)).toContain('Export unavailable');
   });
 
-  it('reads genuine local diagnostics on About only, exposes retry, and never checks updates merely by opening either dialog', async () => {
+  it('reads genuine local diagnostics on About only, exposes retry, without starting network requests', async () => {
     const { root, bridge } = settings(); bridge.diagnostics.mockRejectedValueOnce(new Error('Local diagnostics unavailable'));
     await section(root, 'about'); expect(content(root)).toContain('Local diagnostics unavailable'); expect(bridge.diagnostics).toHaveBeenCalledTimes(1);
     await click(root, 'refresh-diagnostics'); expect(content(root)).toContain('git version 2.50'); expect(content(root)).toContain('/fixture/config'); expect(content(root)).toContain('Literal 保存 / Apply');
-    await click(root, 'show-updates'); expect(all(root).some(item => 'data-updates-dialog' in item.props)).toBe(true);
-    expect(bridge.checkForUpdates).not.toHaveBeenCalled(); expect(bridge.saveState).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
-  });
-});
-
-describe('UpdatesDialog manual network boundary', () => {
-  it('performs no startup/open request, deduplicates explicit clicks, and opens only the returned safe URL after another click', async () => {
-    const { root, bridge, props } = updates({ open: false }); expect(bridge.checkForUpdates).not.toHaveBeenCalled(); props.open = true; await settle();
-    const pending = deferred<GithubUpdateInfo>(); bridge.checkForUpdates.mockImplementationOnce(() => pending.promise);
-    event(action(root, 'check-for-updates'), 'Click'); event(action(root, 'check-for-updates'), 'Click'); await settle();
-    expect(bridge.checkForUpdates.mock.calls).toEqual([[]]); expect(action(root, 'check-for-updates').props.disabled).toBe(true);
-    pending.resolve(available()); await settle(); expect(find(root, 'data-update-status', 'available').props['aria-live']).toBe('polite'); expect(bridge.openUrl).not.toHaveBeenCalled();
-    await click(root, 'open-update-release'); expect(bridge.openUrl).toHaveBeenCalledExactlyOnceWith(available().releaseUrl); expect(fetch).not.toHaveBeenCalled();
-  });
-
-  it('renders bounded release notes as text, localizes labels and ARIA, and never writes raw HTML', async () => {
-    const { root, bridge, props } = updates(); const payload = '<img src=x onerror=alert(1)>' + '汉'.repeat(9000);
-    bridge.checkForUpdates.mockResolvedValueOnce(available({ releaseNotes: payload })); await click(root, 'check-for-updates');
-    const notes = content(find(root, 'data-update-notes')); expect(notes.startsWith('<img')).toBe(true); expect(notes).not.toContain('�'); expect(new TextEncoder().encode(notes).length).toBeLessThanOrEqual(16 * 1024);
-    expect(all(root).some(item => item.type === 'img' || 'innerHTML' in item.props)).toBe(false);
-    props.language = 'zh-CN'; await settle(); expect(content(root)).toContain('检查更新'); expect(content(root)).toContain('发行说明已截断'); expect(action(root, 'close-updates').props['aria-label']).toBe('关闭更新');
-    expect(content(find(root, 'data-update-notes'))).toBe(notes);
-  });
-
-  it('distinguishes unsupported/current/no-release, rejects malformed results, and allows explicit retry after network errors', async () => {
-    const { root, bridge } = updates();
-    for (const status of ['unsupported', 'no-release'] as const) {
-      bridge.checkForUpdates.mockResolvedValueOnce({ status, currentVersion: '0.3.0', latestVersion: null, releaseTag: null, releaseUrl: null, publishedAt: null, releaseNotes: null, notesTruncated: false });
-      await click(root, 'check-for-updates'); expect(find(root, 'data-update-status').props['data-update-status']).toBe(status);
-    }
-    bridge.checkForUpdates.mockResolvedValueOnce(available({ status: 'current', currentVersion: '0.5.0' })); await click(root, 'check-for-updates'); expect(content(root)).toContain('at least as recent'); expect(all(root).some(item => item.props['data-action'] === 'open-update-release')).toBe(false);
-    bridge.checkForUpdates.mockResolvedValueOnce(available({ releaseUrl: 'https://evil.example' })); await click(root, 'check-for-updates'); expect(content(root)).toContain('Invalid release information'); expect(bridge.openUrl).not.toHaveBeenCalled();
-    bridge.checkForUpdates.mockRejectedValueOnce(new Error('Offline 429')); await click(root, 'check-for-updates'); expect(content(root)).toContain('Offline 429');
-    await click(root, 'check-for-updates'); expect(find(root, 'data-update-status').props['data-update-status']).toBe('available');
-  });
-
-  it('rejects generic URLs, semver mismatches, credentials, redirects and non-official owners, including at the final open boundary', () => {
-    const base = available();
-    for (const releaseUrl of [base.releaseUrl + '?next=evil', base.releaseUrl + '#fragment', base.releaseUrl + '/', base.releaseUrl + '\n', base.releaseUrl!.replace('https:', 'http:'), base.releaseUrl!.replace('github.com', 'github.com.evil.test'), base.releaseUrl!.replace('github.com', 'user:pass@github.com'), base.releaseUrl!.replace('Memento1990', 'Other'), 'javascript:alert(1)', 'https://evil.test/?url=' + base.releaseUrl]) expect(officialVueReleaseUrl({ ...base, releaseUrl })).toBeNull();
-    for (const releaseTag of ['v0.4.1', 'V0.4.0', 'v00.4.0', 'v0.4.0-rc.1', '../latest', 'v0.4.0\n']) expect(officialVueReleaseUrl({ ...base, releaseTag })).toBeNull();
-    for (const value of [null, {}, { ...base, notesTruncated: 'yes' }, { ...base, publishedAt: 'bad date' }, { ...base, releaseNotes: {} }, { ...base, currentVersion: 'unknown' }]) expect(validateVueRelease(value)).toBeNull();
-    expect(officialVueReleaseUrl(base)).toBe(base.releaseUrl);
-  });
-
-  it('invalidates delayed check/open results on close, host changes and retry without leaking errors into a new result', async () => {
-    const { root, bridge, props, opens } = updates(); const pending = deferred<GithubUpdateInfo>(); bridge.checkForUpdates.mockImplementationOnce(() => pending.promise);
-    await click(root, 'check-for-updates'); await click(root, 'close-updates'); expect(opens).toEqual([false]); props.open = false; await settle(); pending.resolve(available()); await settle(); expect(bridge.openUrl).not.toHaveBeenCalled();
-    props.open = true; await settle(); expect(find(root, 'data-update-status').props['data-update-status']).toBe('idle'); await click(root, 'check-for-updates');
-    const opening = deferred<undefined>(); bridge.openUrl.mockImplementationOnce(() => opening.promise); await click(root, 'open-update-release');
-    await click(root, 'check-for-updates'); opening.reject(new Error('Stale open error')); await settle(); expect(content(root)).not.toContain('Stale open error');
-    bridge.openUrl.mockRejectedValueOnce(new Error('Browser unavailable')); await click(root, 'open-update-release'); expect(content(root)).toContain('Browser unavailable');
-    await click(root, 'open-update-release'); expect(action(root, 'open-update-release').props.disabled).toBe(false);
-    const late = deferred<GithubUpdateInfo>(); bridge.checkForUpdates.mockImplementationOnce(() => late.promise); await click(root, 'check-for-updates'); props.host = host(); await settle(); late.reject(new Error('Old host failure')); await settle(); expect(content(root)).not.toContain('Old host failure');
-  });
-
-  it('follows shared explicit locale changes when no language prop is supplied', async () => {
-    const { root } = updates({ language: undefined }); setLanguage('zh-CN'); await settle(); expect(action(root, 'close-updates').props['aria-label']).toBe('关闭更新'); expect(content(root)).toContain('仅在您选择');
+    expect(bridge.saveState).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
   });
 });

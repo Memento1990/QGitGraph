@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { DEFAULT_SETTINGS, type AppSettings, type ChangedFile } from '../shared/protocol';
 import type { HistoryController } from '../controllers/history';
 import { formatDate, shortOid } from '../lib/format';
@@ -49,7 +49,9 @@ function adjacentKey(event: KeyboardEvent): void {
 const state = computed(() => props.controller.state), detail = computed(() => state.value.detail), metadata = ref<HTMLElement>();
 const fileView = ref<'tree' | 'list'>(props.settings?.fileView ?? 'tree');
 watch(() => props.settings?.fileView, value => { if (value) fileView.value = value; });
-watch(() => state.value.selection, async () => { await nextTick(); if (metadata.value) metadata.value.scrollTop = state.value.metadataScrollTop; });
+watch([metadata, () => state.value.selection, () => state.value.metadataScrollTop], () => {
+  if (metadata.value && metadata.value.scrollTop !== state.value.metadataScrollTop) metadata.value.scrollTop = state.value.metadataScrollTop;
+}, { flush: 'post' });
 const title = computed(() => state.value.selection?.kind === 'compare' ? `${shortOid(state.value.selection.base ?? 'ROOT')} → ${shortOid(state.value.selection.target)}` : state.value.selected ? shortOid(state.value.selected) : text('提交详情', 'Commit details'));
 function filterInput(event: Event): void { props.controller.updateReading({ fileFilter: (event.target as HTMLInputElement).value }); }
 function parentChanged(event: Event): void { void props.controller.selectParent((event.target as HTMLSelectElement).value); }
@@ -74,7 +76,7 @@ function parentChanged(event: Event): void { void props.controller.selectParent(
       <div v-if="horizontal" class="ci-ratio-handle" role="separator" tabindex="0" aria-orientation="vertical" :aria-label="text('调整提交信息与文件列表比例', 'Resize commit metadata and file list')" :aria-valuenow="Math.round(localRatio * 100)" :aria-valuemin="25" :aria-valuemax="80" @pointerdown="resizeStart" @pointermove="resizeMove" @pointerup="resizeEnd" @pointercancel="resizeEnd" @keydown="resizeKey" />
       <div class="ci-file-heading"><strong>{{ text('变更文件', 'Changed files') }} <span>{{ state.files.length }}</span></strong><label v-if="detail && detail.commit.parents.length > 1" class="ci-parent-select">{{ text('比较父提交', 'Compare parent') }}<select :value="detail.base" @change="parentChanged"><option v-for="(parent, index) in detail.commit.parents" :key="parent" :value="parent">{{ index + 1 }} · {{ shortOid(parent) }}</option></select></label><label class="ci-view"><span class="sr-only">{{ text('文件视图', 'File view') }}</span><select v-model="fileView"><option value="tree">{{ text('目录树', 'Tree') }}</option><option value="list">{{ text('文件列表', 'List') }}</option></select></label></div>
       <div class="ci-filter"><label for="inspector-file-filter" class="sr-only">{{ text('筛选变更文件', 'Filter changed files') }}</label><input id="inspector-file-filter" type="search" :value="state.fileFilter" :placeholder="text('筛选文件路径…', 'Filter file paths…')" @input="filterInput"></div>
-      <FileTree :files="state.files" :selected="state.selectedPath" :reviewed="state.review.reviewed" :view="fileView" :compact="settings?.compactFolders ?? true" :filter="state.fileFilter" :scroll-top="state.filesScrollTop" :scroll-left="state.filesScrollLeft" @open="controller.openFile" @scroll="controller.updateReading" @context="emit('context', $event)" />
+      <FileTree :files="state.files" :collapsed="state.collapsed" @collapse="paths => controller.updateReading({ collapsed: paths })" :selected="state.selectedPath" :reviewed="state.review.reviewed" :view="fileView" :compact="settings?.compactFolders ?? true" :filter="state.fileFilter" :scroll-top="state.filesScrollTop" :scroll-left="state.filesScrollLeft" @open="controller.openFile" @scroll="controller.updateReading" @context="emit('context', $event)" />
       <footer class="ci-footer"><span>{{ text('点击文件打开真实差异', 'Open a file to view its diff') }}</span><span v-if="state.review.active">{{ text('审阅中', 'Reviewing') }} · {{ state.review.reviewed.size }} / {{ state.files.length }}</span><span v-else>{{ text('历史只读', 'Read-only history') }}</span></footer>
     </template>
   </section>

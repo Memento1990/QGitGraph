@@ -20,6 +20,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 const REQUEST: &str = "integration-request";
 const TRACKED: &str = "tracked 中文.txt";
 const OLD_NAME: &str = "old name 中文.txt";
@@ -40,7 +42,7 @@ impl Fixture {
     fn empty() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("qgitgraph-integration-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .expect("create isolated fixture directory");
         let home = directory.path().join("隔离 Home");
         let path = directory.path().join("仓库 with 空格");

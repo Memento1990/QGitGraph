@@ -18,7 +18,8 @@ const minWidth = computed(() => {
   for (const row of rows.value) { if (row.kind === 'gap' || row.kind === 'gap-status') continue; left = Math.max(left, row.left.length); right = Math.max(right, row.right?.length ?? 0); }
   return Math.min(100000, split.value ? Math.max(700, Math.max(left, right) * 7.3 * 2 + 150) : Math.max(480, left * 7.3 + 130));
 });
-const activeIndex = computed(() => (state.value.rows.changes ?? []).findIndex(change => change.id === state.value.reading.activeChange));
+const activeChange = computed(() => state.value.reading.activeChange);
+const activeIndex = computed(() => activeChange.value ? (state.value.rows.changes ?? []).findIndex(change => change.id === activeChange.value) : -1);
 const activeSide = computed(() => state.value.mode === 'old' || state.value.mode === 'new' ? state.value.sides[state.value.mode] : null);
 const sideWarning = computed(() => ['old', 'new'].map(side => ({ side, ...state.value.sides[side as 'old' | 'new'] })).filter(side => ['error', 'binary', 'truncated', 'cancelled', 'blocked'].includes(side.status)));
 const canShowRows = computed(() => ['ready', 'truncated'].includes(state.value.status) && (!activeSide.value || activeSide.value.status === 'ready'));
@@ -26,7 +27,7 @@ const loadingContent = computed(() => state.value.sides.old.status === 'loading'
 let observer: ResizeObserver | undefined, restoring = false, restoreVersion = 0;
 function lineKey(line: DiffViewLine, index: number): string { return line.id ?? `${line.kind}:${line.old ?? ''}:${line.next ?? ''}:${index}`; }
 function onScroll(): void {
-  if (!viewport.value || restoring || viewport.value.clientHeight <= 0) return;
+  if (!viewport.value || restoring || !canShowRows.value || viewport.value.clientHeight <= 0) return;
   top.value = viewport.value.scrollTop;
   const index = Math.min(rows.value.length - 1, rowLayout.value.indexAt(top.value)), line = rows.value[index];
   props.controller.updateReading({ scrollTop: top.value, scrollLeft: viewport.value.scrollLeft, anchor: line ? { id: line.id, changeId: line.changeId, gapId: line.gapId, old: line.old, next: line.next, offset: top.value - rowLayout.value.offsetAt(index) } : undefined });

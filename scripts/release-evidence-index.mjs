@@ -15,7 +15,7 @@ export function parseEvidenceIndexArgs(argv) {
   options['desktop-kind'] ??= 'desktop'; requiredReleaseKinds(options['desktop-kind']);
   return options;
 }
-export async function createReleaseEvidenceIndex({ root = 'artifacts/v0.2', output, desktopKind = 'desktop', binary, installer, reports = {} } = {}) {
+export async function createReleaseEvidenceIndex({ root = 'artifacts/reports/history/v0.2', output, desktopKind = 'desktop', binary, installer, reports = {} } = {}) {
   const kinds = requiredReleaseKinds(desktopKind); root = resolve(root); output = resolve(output ?? join(root, 'evidence-index.json'));
   if (desktopKind === 'vue-desktop') {
     assert(binary && installer, 'Vue release evidence indexing requires the actual --binary and --installer.');
@@ -50,7 +50,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const desktopKind = options['desktop-kind']; const reports = {};
   for (const [flag, kind] of [['frontend', 'frontend'], ['rust-unit', 'rust-unit'], ['rust-integration', 'rust-integration'], ['desktop-report', desktopKind], ['installer-report', 'installer'], ['resources', 'resources']]) if (options[flag]) reports[kind] = options[flag];
-  const root = resolve(options.root ?? 'artifacts/v0.2'); const output = resolve(options.output ?? join(root, 'evidence-index.json'));
+  const root = resolve(options.root ?? 'artifacts/reports/history/v0.2'); const output = resolve(options.output ?? join(root, 'evidence-index.json'));
   const index = await createReleaseEvidenceIndex({ root, output, desktopKind, binary: options.binary, installer: options.installer, reports });
   console.log(JSON.stringify({ status: 'qualified-local-release-evidence', reports: index.reports.length, desktopKind, output }));
 }

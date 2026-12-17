@@ -22,6 +22,55 @@ fn invalid(message: &str) -> AppError {
 }
 
 impl GitService {
+    /// Read-only snapshot digest of all index entries, conflict stages and flags.
+    /// Neither ls-files nor hash-object (without -w) changes the index or object
+    /// database. --debug includes intent-to-add/skip-worktree flags and stat
+    /// metadata; even an intervening index refresh conservatively expires it.
+    async fn snapshot_index_digest(&self, repo: &Repository, request_id: &str) -> Result<String> {
+        let _request = self.request_scope(request_id)?;
+        self.check_request(request_id)?;
+        if repo.bare {
+            return Err(AppError::new(
+                "BARE_REPOSITORY",
+                "A bare repository has no working index.",
+            ));
+        }
+        let bytes = self
+            .run_bytes(
+                repo,
+                request_id,
+                vec![
+                    "ls-files".into(),
+                    "--stage".into(),
+                    "-v".into(),
+                    "--debug".into(),
+                    "-z".into(),
+                ],
+                false,
+            )
+            .await?;
+        let hash = self
+            .run_with_input(
+                repo,
+                request_id,
+                vec!["hash-object".into(), "--stdin".into()],
+                bytes,
+                false,
+            )
+            .await?;
+        let oid = String::from_utf8(hash)
+            .map_err(|_| AppError::new("GIT_OUTPUT", "Invalid index digest."))?;
+        let oid = oid.trim();
+        if !parse::is_oid(oid) {
+            return Err(AppError::new(
+                "GIT_OUTPUT",
+                "Git did not return an index digest.",
+            ));
+        }
+        self.check_request(request_id)?;
+        Ok(format!("index-v1:{oid}"))
+    }
+
     pub async fn snapshot(
         &self,
         repo: &Repository,
@@ -36,7 +85,7 @@ impl GitService {
         let index = if repo.bare {
             None
         } else {
-            let token = self.working_index(repo, request_id).await?;
+            let token = self.snapshot_index_digest(repo, request_id).await?;
             self.check_repository_authorization(repo, request_id, false)?;
             Some(token)
         };
@@ -50,7 +99,7 @@ impl GitService {
         let remotes = remotes?;
         self.check_repository_authorization(repo, request_id, false)?;
         if let Some(expected) = &index {
-            let latest = self.working_index(repo, request_id).await?;
+            let latest = self.snapshot_index_digest(repo, request_id).await?;
             self.check_repository_authorization(repo, request_id, false)?;
             if expected != &latest {
                 return Err(AppError::new(

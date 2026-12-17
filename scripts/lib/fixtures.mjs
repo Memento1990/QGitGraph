@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertFixtureDirectory } from './sandbox.mjs';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -41,6 +42,7 @@ export function assertRefsAbsent(run, repository, refs) {
   }
 }
 export async function createFixtures(run) {
+  assertFixtureDirectory(run.output);
   const root = join(run.output, 'fixtures');
   if (existsSync(root)) throw new Error('Fixtures already exist; use a new run.');
   await mkdir(root);

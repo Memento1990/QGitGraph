@@ -91,26 +91,20 @@ export function requiredReleaseKinds(desktopKind = 'desktop') {
 export const VUE_DESKTOP_FULL_REQUIRED = Object.freeze([
   'actual-native-startup-and-profile-gate',
   'vue-native-boot-isolated-profile',
-  'native-usage-explicit-automated-source',
   'repository-open-dialog-real-path-and-read-only',
   'trust-dialog-explicit-repository-confirmation',
   'history-commit-parent-diff-old-new-unified-split',
-  'local-staged-unstaged-path-identity-and-draft',
+  'worktree-inspect-index-and-working-diff',
   'directory-four-root-current-repository-navigation',
   'settings-deep-global-repository-language-theme-state',
   'sidebar-real-separator-keyboard-and-collapse',
-  'stage-unstage-exact-file-and-group-review-cancel',
-  'commit-expected-index-only-not-unstaged-or-untracked',
-  'sync-real-local-bare-pull-merge-push',
+  'graph-parent-child-shortcuts',
+  'graph-head-and-stash-navigation',
+  'graph-restore-history-diff',
   'binary-diff-explicit-no-text',
   'repository-open-error-explicit-and-cancel-no-write',
   'in-flight-diff-cancel-observed-not-inferred',
   'native-diff-read-error-and-retry',
-  'native-working-stale-expected-index-rejection',
-  'native-gitlink-snapshot-rejection',
-  'native-sync-conflict-no-push',
-  'native-sync-push-error-no-false-success',
-  'native-sync-inflight-cancel-no-push',
   'native-review-only-successfully-loaded-files',
   'native-titlebar-actual-maximize-restore-minimize',
   'native-profile-reopen-restores-settings-trust-sidebar',
@@ -124,11 +118,11 @@ function runTimes(value, label) {
 }
 function validateVueDesktopReport(report) {
   assert.equal(report.suite, 'full', 'Vue desktop release evidence must run the full suite.');
-  assert.equal(report.source, 'automated-test', 'Vue desktop automation must declare automated-test, never userusage.');
+  assert.equal(report.source, 'automated-test', 'Vue desktop automation must declare automated-test, never manual acceptance.');
   assert(report.scenarioFilter === undefined || report.scenarioFilter === null, 'Filtered Vue desktop diagnostics are not full release evidence.');
   const run = runTimes(report, 'Vue desktop report');
   assert(/^[a-f0-9]{64}$/.test(report.binary?.sha256) && Number.isInteger(report.binary.bytes) && report.binary.bytes > 0, 'Vue desktop evidence requires an actual binary fingerprint.');
-  assert(!report.error && !report.usageValidationError && !report.failureUsageStop, 'Vue desktop evidence contains an execution/usage failure.');
+  assert(!report.error, 'Vue desktop evidence contains an execution failure.');
   assert(report.assisted === false && !report.assistedLocalResize && !report.vue?.assistedLocalResize, 'Assisted or unqualified Vue desktop investigation is not final release evidence.');
   const labels = new Set();
   for (const result of report.results) {
@@ -149,11 +143,6 @@ function validateVueDesktopReport(report) {
   assert.equal(report.integrity?.status, 'passed', 'Vue desktop lacks repository integrity evidence.');
   assert(!report.integrity.error && Array.isArray(report.integrity.repositories) && report.integrity.repositories.length > 0, 'Vue desktop integrity must cover actual fixture repositories.');
   for (const errors of [report.cleanupErrors, report.cleanup?.errors, report.cleanup?.remaining]) assert(Array.isArray(errors) && errors.length === 0, 'Vue desktop cleanup is incomplete or missing.');
-  assert(Array.isArray(report.usageLogs) && report.usageLogs.length > 0, 'Vue desktop native usage validation is missing.');
-  for (const usage of report.usageLogs) {
-    assert(usage.source === 'automated-test' && usage.stopped === true && usage.build === `native-${report.binary.sha256}`, 'Vue desktop usage must be stopped automated evidence for the same binary.');
-    assert(/^[a-f0-9]{64}$/.test(usage.sha256), 'Vue desktop usage requires the actual local log hash.');
-  }
 }
 const resultPassed = result => result.status === 'passed' || (result.status === undefined && result.passed === true);
 export function summarizeReport(report, expectedKind = report?.kind ?? 'frontend') {
@@ -241,7 +230,7 @@ export async function validateReleaseEvidenceIndex(index, { reportsRoot, binary,
 }
 export const RUST_INTEGRATION_TARGETS = Object.freeze([
   'integration', 'operations_extra', 'history_parity', 'action_parity', 'host_parity',
-  'working_actions', 'untrusted_filters', 'history_performance', 'read_performance',
+  'untrusted_filters', 'history_performance', 'read_performance',
   'runner_performance', 'windows_process_performance', 'clean_preview',
 ]);
 export function validateRustEvidence(report, log) {

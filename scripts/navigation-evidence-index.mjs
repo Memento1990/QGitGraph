@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fingerprint } from './lib/run.mjs';
 import { summarizeReport, validateRustEvidence } from './lib/release.mjs';
 
-const root = resolve(process.argv[2] ?? 'artifacts/navigation-0.3.0');
+const root = resolve(process.argv[2] ?? 'artifacts/reports/history/navigation-0.3.0');
 const product = JSON.parse(await readFile(join(root, 'final-product-02/manifest.json'), 'utf8'));
 const executable = product.files.find(file => file.path === 'qgitgraph.exe');
 const installer = product.files.find(file => file.path.endsWith('setup.exe'));

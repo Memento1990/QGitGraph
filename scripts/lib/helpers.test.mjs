@@ -44,10 +44,16 @@ test('JSON serializes 100 concurrent writers while every concurrent reader sees 
 test('JSON replacement retries only bounded Windows reader-handle errors and propagates failures', async () => {
   const waits = []; let attempts = 0;
   await renameJsonFile('new.tmp', 'owned.json', { platform: 'win32', renameFile: async () => { if (++attempts < 4) throw Object.assign(new Error('reader handle'), { code: 'EPERM' }); }, wait: async ms => { waits.push(ms); } });
-  assert.equal(attempts, 4); assert.deepEqual(waits, [25, 50, 100]);
+  assert.equal(attempts, 4); assert.deepEqual(waits, []);
   const permanent = Object.assign(new Error('permanent handle'), { code: 'EPERM' }); attempts = 0; waits.length = 0;
   await assert.rejects(renameJsonFile('new.tmp', 'owned.json', { platform: 'win32', renameFile: async () => { attempts++; throw permanent; }, wait: async ms => { waits.push(ms); } }), error => error === permanent);
-  assert.equal(attempts, 12); assert.equal(waits.reduce((a, b) => a + b, 0), 2125);
+  assert.equal(waits.reduce((a, b) => a + b, 0), 2125);
+  assert.equal(attempts, 96);
+  attempts = 0; waits.length = 0;
+  await renameJsonFile('new.tmp', 'owned.json', { platform: 'win32', renameFile: async () => {
+    if (++attempts <= 12) throw Object.assign(new Error('brief contention'), { code: 'EBUSY' });
+  }, wait: async ms => { waits.push(ms); } });
+  assert.equal(attempts, 13); assert.deepEqual(waits, [25]);
   const denied = Object.assign(new Error('access denied'), { code: 'EACCES' }); attempts = 0;
   await assert.rejects(renameJsonFile('new.tmp', 'owned.json', { platform: 'win32', renameFile: async () => { attempts++; throw denied; }, wait: async () => assert.fail('unrelated errors must not retry') }), error => error === denied);
   assert.equal(attempts, 1);
@@ -212,11 +218,11 @@ const fixtureInstaller = { sha256: sha256('fixture installer'), bytes: Buffer.by
 function vueReportFixture() {
   const results = FULL_REQUIRED_SCENARIOS.map(label => ({ label, status: 'passed', source: 'automated-test', startedAt: '2026-11-21T06:00:01.000Z', finishedAt: '2026-11-21T06:01:59.000Z' }));
   return reportFixture('vue-desktop', { suite: 'full', source: 'automated-test', scenarioFilter: null, assisted: false, binary: { ...fixtureBinary }, results, coverage: coverageFor('full', results),
-    integrity: { status: 'passed', repositories: ['alpha', 'bravo', 'module', 'moduleSource', 'sync', 'remote', 'seed'], acceptedMutations: 4 },
-    cleanup: { stopped: [], errors: [], remaining: [] }, cleanupErrors: [],
-    usageLogs: [{ source: 'automated-test', build: `native-${fixtureBinary.sha256}`, stopped: true, sha256: sha256('fixture native log') }] });
+    integrity: { status: 'passed', repositories: ['alpha', 'bravo', 'module', 'moduleSource', 'fault'], acceptedMutations: 1 },
+    cleanup: { stopped: [], errors: [], remaining: [] }, cleanupErrors: [] });
 }
-test('Vue full report schema matches the actual import-safe producer without relabelling legacy parity', () => {
+test('Vue full report requires the independent 20-scenario release contract without collection fields or relabelling legacy parity', () => {
+  assert.equal(VUE_DESKTOP_FULL_REQUIRED.length, 20);
   assert.deepEqual([...VUE_DESKTOP_FULL_REQUIRED].sort(), [...FULL_REQUIRED_SCENARIOS].sort());
   const report = vueReportFixture(); const original = structuredClone(report); const summary = summarizeReport(report, 'vue-desktop');
   assert.equal(summary.kind, 'vue-desktop'); assert.equal(summary.suite, 'full'); assert.equal(summary.source, 'automated-test'); assert.equal(summary.passed, FULL_REQUIRED_SCENARIOS.length);
@@ -225,7 +231,7 @@ test('Vue full report schema matches the actual import-safe producer without rel
   assert.throws(() => summarizeReport(report, 'desktop'), /kind/);
   assert.throws(() => summarizeReport(reportFixture('desktop', { suite: 'parity' }), 'vue-desktop'), /kind/);
   assert.throws(() => summarizeReport({ ...report, kind: 'desktop' }, 'desktop'), /parity suite/);
-  assert.throws(() => summarizeReport({ ...report, source: 'userusage' }, 'vue-desktop'), /automated-test/);
+  assert.throws(() => summarizeReport({ ...report, source: 'invalid-source' }, 'vue-desktop'), /automated-test/);
   const legacy = reportFixture('desktop', { suite: 'parity' });
   assert.deepEqual(summarizeReport(legacy, 'desktop'), { kind: 'desktop', status: 'passed', passed: 1, blocked: 0, startedAt: legacy.startedAt, finishedAt: legacy.finishedAt, binarySha256: null });
 });
@@ -235,7 +241,7 @@ test('Vue full rejects missing, blocked, failed, duplicate, assisted and self-de
     report => { delete report.coverage; },
     report => { report.coverage.required.pop(); },
     report => { report.results.pop(); },
-    report => { report.results[0].source = 'userusage'; },
+    report => { report.results[0].source = 'assistant'; },
     report => { report.results[0].status = 'running'; },
     report => { report.results[0].status = 'blocked'; report.results[0].requiredForBaseline = false; },
     report => { report.results[0].status = 'failed'; },
@@ -277,8 +283,7 @@ test('Vue release evidence strictly binds binary hash, actual build time and suc
     report => { report.integrity.status = 'failed'; }, report => { delete report.integrity; report.repositoryIntegrity = { status: 'passed' }; },
     report => { report.integrity.repositories = []; }, report => { report.cleanup.remaining = [{ pid: 123 }]; },
     report => { report.cleanupErrors.push({ phase: 'fixture cleanup' }); }, report => { delete report.cleanup; },
-    report => { report.usageValidationError = { message: 'fixture validation error' }; }, report => { report.usageLogs = []; },
-    report => { report.usageLogs[0].build = `native-${'2'.repeat(64)}`; }, report => { report.usageLogs[0].stopped = false; },
+    report => { report.error = { message: 'fixture execution error' }; },
   ]) { const report = vueReportFixture(); mutate(report); assert.throws(() => validateReleaseReport(report, 'vue-desktop', context)); }
   for (const kind of ['desktop', 'installer', 'resources']) {
     const report = reportFixture(kind, { suite: kind === 'desktop' ? 'parity' : undefined, binary: fixtureBinary, installer: fixtureInstaller, repositoryIntegrity: { status: 'passed' }, measurement: { idleSeconds: 60, sampleCount: 2, cpuWindowSeconds: 60 } });
@@ -389,7 +394,7 @@ test('Rust evidence rejects SKIP markers, unsuccessful commands and missing succ
 });
 test('Rust evidence refuses legacy logs relabelled with new targets and missing per-target executions', () => {
   const legacyArgs = ['test', ...['integration', 'operations_extra', 'history_parity', 'action_parity', 'host_parity'].flatMap(target => ['--test', target]), '--features', 'host-tests'];
-  assert.throws(() => validateRustEvidence(rustFixture(legacyArgs), rustLog), /test target: working_actions/);
+  assert.throws(() => validateRustEvidence(rustFixture(legacyArgs), rustLog), /test target: untrusted_filters/);
   assert.throws(() => validateRustEvidence(rustFixture(), `test result: ok. ${rustPassed} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;`), /log missing\/duplicate test target/);
   for (const target of RUST_INTEGRATION_TARGETS) {
     const lines = rustLog.split('\n'); const index = lines.findIndex(line => line.startsWith(`Running tests/${target}.rs `));
@@ -425,7 +430,7 @@ function cargoStub(logs, calls, { lateTail = '' } = {}) {
 }
 const silentStream = { write() {} };
 test('Rust recorder and validator use identical current targets and create fresh actual-command evidence', () => temporary(async directory => {
-  assert.deepEqual(RUST_INTEGRATION_TARGETS, ['integration', 'operations_extra', 'history_parity', 'action_parity', 'host_parity', 'working_actions', 'untrusted_filters', 'history_performance', 'read_performance', 'runner_performance', 'windows_process_performance', 'clean_preview']);
+  assert.deepEqual(RUST_INTEGRATION_TARGETS, ['integration', 'operations_extra', 'history_parity', 'action_parity', 'host_parity', 'untrusted_filters', 'history_performance', 'read_performance', 'runner_performance', 'windows_process_performance', 'clean_preview']);
   const unitLog = 'test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n';
   const root = join(directory, 'source'); await mkdir(root); const output = join(directory, 'fresh-evidence'); const calls = [];
   const reports = await recordRustTests(output, { root, spawnCargo: cargoStub([unitLog, rustLog], calls, { lateTail: 'tail after exit\n' }), stdout: silentStream, stderr: silentStream });
@@ -448,7 +453,7 @@ test('Rust recorder records failed fresh evidence instead of reusing legacy targ
 }));
 test('Rust recorder rejects public output paths before creating a directory or invoking cargo', () => temporary(async directory => {
   const root = join(directory, 'source'); await mkdir(root);
-  for (const output of [root, directory, join(root, 'src/evidence'), join(root, 'docs/evidence'), join(root, 'tools/taskboard/data/evidence')]) {
+  for (const output of [root, directory, join(root, 'src/evidence'), join(root, 'docs/evidence'), join(root, 'tools/private/evidence')]) {
     assert.throws(() => assertRustOutput(root, output), /separate|private artifacts/);
     await assert.rejects(recordRustTests(output, { root, spawnCargo: () => assert.fail('Unsafe output must not spawn cargo.') }));
   }
@@ -473,4 +478,16 @@ test('WebDriver operation wait requires actual task-sequence progress and idle, 
   const states = [{ taskState: 'idle', taskSequence: '10', errors: [] }, { taskState: 'running', taskSequence: '10', errors: [] }, { taskState: 'idle', taskSequence: '11', errors: [] }];
   wd.state = async () => states[Math.min(index++, states.length - 1)];
   assert.equal((await wd.idle('completion', 10)).taskSequence, '11'); assert.equal(index, 3);
+});
+
+test('Edge WebDriver version parser accepts both product names but not partial or extended versions', { skip: process.platform !== 'win32' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const result = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    . ./scripts/lib/windows-processes.ps1 -Library
+    foreach ($line in @('MSEdgeDriver 157.0.4341.60 (old)', 'Microsoft Edge WebDriver 159.0.4402.55 (new)', 'MSEdgeDriver 159.0.4402.55.1', 'other 159.0.4402.55', 'MSEdgeDriver 159.0.4402.55suffix')) {
+      [string](Get-QGDriverVersion $line) + ';'
+    }
+  `], { encoding: 'utf8' });
+  assert.equal(result.replace(/\s/g, ''), '157.0.4341.60;159.0.4402.55;;;;');
 });

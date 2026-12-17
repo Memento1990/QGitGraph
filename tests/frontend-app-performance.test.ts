@@ -268,8 +268,10 @@ describe('frontend progressive history and refresh', () => {
       diff: vi.fn(async () => ({ patch: `@@ -1 +1 @@\n-old\n+edit-${++revision}\n`, binary: false, truncated: false, oldContent: 'old\n', newContent: `edit-${revision}\n` })),
     });
     const { state } = makeApp(host); await state.openRepository(repo.path); await microtasks(); paint();
+    expect(state.localOpen).toBe(false); expect(host.diff).not.toHaveBeenCalled();
     state.selectCommit('b', false); const selection = state.selected;
     state.details.show.mockClear(); state.details.refresh.mockClear(); state.selectCommit('WORKTREE', false);
+    await microtasks(); paint();
     const preview = state.localChanges.previewElement as unknown as TestNode;
     expect(state.localOpen).toBe(true); expect(preview.textContent).toContain('edit-1');
     for (const revision of [2, 3]) {

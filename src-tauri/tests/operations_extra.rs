@@ -15,6 +15,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 const REQUEST: &str = "operations-extra";
 
 struct Fixture {
@@ -31,7 +33,7 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("qgitgraph-operations-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = directory.path().join("隔离 Home");
         let path = directory.path().join("操作仓库 with 空格");

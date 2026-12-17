@@ -47,7 +47,7 @@ function close() { setOpen(false); }
 watch(() => [props.repoPath, props.generation, props.busy] as const, close, { flush: 'sync' });
 onBeforeUnmount(() => sessions.close());
 function label(kind: NavigationActionKind): string {
-  if (kind === 'sync' || kind === 'terminal' || kind === 'editor' || kind === 'settings') return text(kind);
+  if (kind === 'terminal' || kind === 'editor' || kind === 'settings') return text(kind);
   return resolveText(actionLabel(kind as ActionKind), locale.value);
 }
 function choose(item: { kind: NavigationActionKind; target: NavigationSession }) {

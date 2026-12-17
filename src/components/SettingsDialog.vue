@@ -8,7 +8,6 @@ import type { ConfigImport, Diagnostics } from '../shared/protocol';
 import { label, m as settingMessage } from '../i18n/settings';
 import { m } from '../i18n/vue-settings';
 import { createPreferencesDraft, importSettingLabel, SETTINGS_SECTIONS, settingValue, settingsLocale, type PreferenceScope, type SettingsDialogProps, type SettingsSave, type SettingSpec } from '../controllers/preferences';
-import UpdatesDialog from './UpdatesDialog.vue';
 
 const props = withDefaults(defineProps<SettingsDialogProps>(), { scope: 'global', repo: null, saveError: '' });
 const emit = defineEmits<{
@@ -36,7 +35,6 @@ const operationError = shallowRef<Localizable | null>(null);
 const requested = ref(false);
 let retryDraft: ReturnType<typeof draft.checkpoint> | null = null;
 const busy = ref(false);
-const updatesOpen = ref(false);
 const diagnostics = shallowRef<Diagnostics | null>(null);
 const diagnosticsBusy = ref(false);
 const diagnosticsError = shallowRef<Localizable | null>(null);
@@ -57,7 +55,7 @@ function resetDraft(): void {
 }
 watch(() => [props.open, props.repo?.id, props.scope, props.host] as const, (next, previous) => {
   generation++; diagnosticsGeneration++; busy.value = false; diagnosticsBusy.value = false;
-  confirmation.value = null; preview.value = null; selected.value = []; updatesOpen.value = false;
+  confirmation.value = null; preview.value = null; selected.value = [];
   if (next[0] && (!previous?.[0] || next[1] !== previous[1] || next[2] !== previous[2] || next[3] !== previous[3])) {
     resetDraft(); retryDraft = null; diagnostics.value = null; diagnosticsError.value = null;
     if (section.value === 'about') void readDiagnostics();
@@ -215,8 +213,8 @@ const confirmationAction = computed(() => confirmation.value === 'discard' ? m('
               <dt>{{ text(m('nativePerformance')) }}</dt><dd>{{ text(m(diagnostics.performanceEnabled ? 'enabled' : 'disabled')) }}</dd>
             </dl>
             <p v-for="(warning, index) in diagnostics?.warnings ?? []" :key="index" class="settings-muted">{{ warning }}</p>
-            <div class="settings-inline-actions"><button type="button" class="settings-button" :disabled="diagnosticsBusy" data-action="refresh-diagnostics" @click="readDiagnostics">{{ text(m('diagnosticsRefresh')) }}</button><button type="button" class="settings-button" data-action="show-updates" @click="updatesOpen = true">{{ text(m('openUpdates')) }}</button></div>
-            <h4>{{ text(settingMessage('localDefault')) }}</h4><p>{{ text(settingMessage('localDescription')) }}</p><p>{{ text(settingMessage('privacyDescription')) }}</p><p>{{ text(settingMessage('updatePrivacy')) }}</p>
+            <div class="settings-inline-actions"><button type="button" class="settings-button" :disabled="diagnosticsBusy" data-action="refresh-diagnostics" @click="readDiagnostics">{{ text(m('diagnosticsRefresh')) }}</button></div>
+            <h4>{{ text(settingMessage('localDefault')) }}</h4><p>{{ text(settingMessage('localDescription')) }}</p><p>{{ text(settingMessage('privacyDescription')) }}</p>
             <h4>{{ text(settingMessage('stored')) }}</h4><p>{{ text(settingMessage('storedDescription')) }}</p>
             <h4>{{ text(settingMessage('sharing')) }}</h4><p>{{ text(settingMessage('sharingDescription')) }}</p>
           </section>
@@ -257,7 +255,6 @@ const confirmationAction = computed(() => confirmation.value === 'discard' ? m('
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
-  <UpdatesDialog :open="updatesOpen && open" :host="host" :language="globalSettings?.language ?? settings.language" :current-version="diagnostics?.appVersion" @update:open="updatesOpen = $event" />
 </template>
 
 <style scoped>

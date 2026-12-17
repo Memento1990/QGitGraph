@@ -5,6 +5,8 @@ use qgitgraph_lib::{git::GitService, model::Repository};
 use std::{fs, path::PathBuf};
 use tempfile::TempDir;
 
+mod support;
+
 struct Fixture {
     directory: TempDir,
     service: GitService,
@@ -15,7 +17,7 @@ impl Fixture {
     async fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("qgitgraph-runner-performance-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = directory.path().join("isolated home");
         let path = directory.path().join("repository with spaces 中文");

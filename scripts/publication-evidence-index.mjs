@@ -5,7 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { summarizeReport } from './lib/release.mjs';
 
-const root = resolve(process.argv[2] ?? 'artifacts/publication-0.2.2');
+const root = resolve(process.argv[2] ?? 'artifacts/reports/history/publication-0.2.2');
 const files = {
   frontend: 'final-tests/frontend.json',
   'rust-unit': 'rust-tests/rust-unit.json',

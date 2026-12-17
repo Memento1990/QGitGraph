@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-const directory = resolve(process.argv[2] ?? 'artifacts/performance-0.2.1');
+const directory = resolve(process.argv[2] ?? 'artifacts/reports/history/performance-0.2.1');
 const product = JSON.parse(await readFile(join(directory, 'final-product-02/manifest.json'), 'utf8'));
 const executable = product.files.find(file => file.path === 'qgitgraph.exe');
 const installer = product.files.find(file => file.path.endsWith('setup.exe'));

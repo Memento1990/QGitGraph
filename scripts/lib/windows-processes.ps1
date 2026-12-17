@@ -64,6 +64,9 @@ function Stop-QGOwned($Ownership) {
   }
   return [pscustomobject]@{ stopped=$stopped; remaining=$remaining; errors=$errors; scope='PID plus exact creation time and observed descendants only; no process-name termination.' }
 }
+function Get-QGDriverVersion([string]$Line) {
+  if ($Line -match '^(?:MSEdgeDriver|Microsoft Edge WebDriver)\s+(\d+\.\d+\.\d+\.\d+)(?:\s|$)') { return $Matches[1] }
+}
 function Get-QGSignature([string]$Path) {
   $path = (Resolve-Path -LiteralPath $Path).Path
   $signature = Get-AuthenticodeSignature -LiteralPath $path
@@ -126,7 +129,7 @@ switch ($Action) {
     $result = Get-QGSignature $Executable
     if ($result.status -ne 'Valid' -or $result.subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { throw 'WebDriver requires a valid Microsoft Corporation Authenticode signature.' }
     $version = ([string](& $Executable --version)).Trim()
-    if ($LASTEXITCODE -ne 0 -or $version -notmatch '^(?:MSEdgeDriver|Microsoft Edge WebDriver)\s+\d+\.\d+\.\d+\.\d+(?:\s|$)') { throw 'The verified binary is not Microsoft Edge WebDriver.' }
+    if ($LASTEXITCODE -ne 0 -or -not (Get-QGDriverVersion $version)) { throw 'The verified binary is not Microsoft Edge WebDriver.' }
     $result | Add-Member -NotePropertyName version -NotePropertyValue $version
   }
   default { throw 'An explicit process-helper action is required.' }

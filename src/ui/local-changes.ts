@@ -1,14 +1,14 @@
-import type { AppSettings, DiffQuery, DiffResult, Host, Repository, WorkingAction, WorkingState } from '../shared/protocol';
+import type { AppSettings, DiffQuery, DiffResult, Host, Repository, WorkingState } from '../shared/protocol';
 import { errorText, numberText } from '../lib/format';
-import { LocalizedError } from '../lib/i18n';
 import {
-  groupLocalChanges, localChangesLayout, localChangesWindow, localDiffQuery, localFileStatus, localFileTargets,
-  LocalChangeDrafts, LOCAL_DRAFT_LIMIT, LOCAL_VIRTUAL_THRESHOLD,
+  groupLocalChanges, localChangesLayout, localChangesWindow, localDiffQuery, localFileLabel, localFileStatus,
+  LOCAL_VIRTUAL_THRESHOLD,
   type LocalChangeEntry, type LocalChangeGroup, type LocalChangeLayout, type LocalChangeLayoutRow, type LocalChangesGroup, type LocalChangesPosition,
 } from '../lib/local-changes';
 import { Requests } from '../lib/state';
 import { m } from '../i18n/local-changes';
-import { button, disposeBindings, el, empty, field, formDialog, input, loading, resizer, setAttribute, setText } from './dom';
+import { m as history } from '../i18n/history';
+import { button, contextMenu, disposeBindings, el, empty, loading, resizer, setAttribute, setText } from './dom';
 import { DiffView, type LoadedContent } from './diff-view';
 import { icon } from './icons';
 import './local-changes.css';
@@ -18,11 +18,8 @@ export interface LocalChangesContext {
   repo: Repository | null; working: WorkingState | null; settings: AppSettings;
   busy: boolean; loading: boolean; error?: unknown; listSize?: number; generation?: number;
 }
-export type LocalChangesAction = Omit<WorkingAction, 'repoId' | 'requestId'>;
 export interface LocalChangesCallbacks {
   context: () => LocalChangesContext;
-  /** The owner binds the repository, performs trust/write checks, and refreshes its real snapshot before resolving. False means no successful write. */
-  execute: (action: LocalChangesAction) => Promise<unknown>;
   error: (error: unknown) => void; copy: (text: string) => void;
   position: (next: LocalChangesPosition) => void; close: () => void;
   listSize?: (next: number, final: boolean) => void;
@@ -32,14 +29,9 @@ interface RowElement {
   element: HTMLDivElement; item: LocalChangeLayoutRow;
   state?: HTMLSpanElement; name?: HTMLSpanElement; directory?: HTMLSpanElement;
   toggle?: HTMLButtonElement; count?: HTMLSpanElement;
-  actions: HTMLButtonElement[];
 }
-interface ActionCapture { repoId: string; head: string | null; working: WorkingState; generation: number; ownerGeneration?: number }
-interface PlacementDraftViewport {
-  repoId: string; ownerGeneration?: number; value: string;
-  start: number; end: number; direction: 'forward' | 'backward' | 'none';
-  scrollTop: number; scrollLeft: number; filesTop: number; filesLeft: number;
-  frames: number;
+interface PlacementViewport {
+  repoId: string; ownerGeneration?: number; filesTop: number; filesLeft: number; frames: number;
 }
 type DiffStatus = 'idle' | 'loading' | 'ready' | 'error' | 'cancelled';
 let paneSequence = 0;
@@ -47,17 +39,13 @@ let paneSequence = 0;
 /** Independent working-tree surface. It never writes through Host or changes a history selection. */
 export class LocalChangesPane {
   readonly element = el('section', 'local-changes local-changes-pane local-panel');
-  /** Move this exact node (composer + list), not a second rendered copy, into a repository sidebar. */
+  /** The repository sidebar and workspace share this list node. */
   readonly listElement = el('section', 'local-changes-list-surface');
   /** The preview is independent of the list surface and may be mounted separately by the owner. */
   readonly previewElement = el('section', 'local-changes-preview');
   private readonly id = `local-changes-${++paneSequence}`;
   private readonly headingTitle = el('strong', 'local-changes-title', m('title'));
   private readonly headingCount = el('span', 'local-changes-count count-badge');
-  private readonly composer = el('section', 'local-changes-composer composer');
-  private readonly message = el('textarea', 'local-changes-message');
-  private readonly composerTip = el('span', 'local-changes-composer-tip composer-tip');
-  private readonly composerError = el('p', 'local-changes-composer-error composer-error');
   private readonly listNotice = el('div', 'local-changes-notice');
   private readonly viewport = el('div', 'local-changes-files local-file-list');
   private readonly rowsElement = el('div', 'local-changes-rows');
@@ -66,13 +54,11 @@ export class LocalChangesPane {
   private readonly previewState = el('span', 'local-changes-file-state file-state');
   private readonly previewScope = el('span', 'local-changes-preview-scope diff-scope-tag');
   private readonly diffContainer = el('div', 'local-changes-diff-container');
-  private readonly commitButton: HTMLButtonElement;
   private readonly moveButton: HTMLButtonElement;
   private readonly copyButton: HTMLButtonElement;
   private readonly splitter: HTMLElement;
   private readonly diffView: DiffView;
   private readonly requests: Requests;
-  private readonly drafts = new LocalChangeDrafts();
   private readonly rows = new Map<string, RowElement>();
   private readonly collapsed = new Set<LocalChangeGroup>();
   private readonly observer: ResizeObserver;
@@ -101,15 +87,13 @@ export class LocalChangesPane {
   private sideContents: Partial<Record<'old' | 'new', LoadedContent>> = {};
   private contentPending: { side: 'old' | 'new'; promise: Promise<LoadedContent> } | null = null;
   private localDiffView: AppSettings['diffView'] | undefined;
-  private pendingAction: { repoId: string; kind: WorkingAction['kind'] } | null = null;
-  private confirmationDialog: HTMLDialogElement | null = null;
-  private placementDraft: PlacementDraftViewport | null = null;
+  private placementViewport: PlacementViewport | null = null;
   private placementFrame = 0;
   private frame = 0;
   private nextRowId = 0;
   private destroyed = false;
 
-  constructor(private readonly host: Host, private readonly callbacks: LocalChangesCallbacks) {
+  constructor(private readonly host: Pick<Host, 'cancel' | 'diff' | 'diffPatch' | 'fileContent' | 'openEditor' | 'openSnapshot' | 'externalDiff'>, private readonly callbacks: LocalChangesCallbacks) {
     this.requests = new Requests(requestId => host.cancel(requestId));
     setAttribute(this.element, 'aria-label', m('title')); setAttribute(this.listElement, 'aria-label', m('title')); setAttribute(this.previewElement, 'aria-label', m('previewTitle'));
     this.moveButton = button(m('moveSidebar'), () => {
@@ -118,36 +102,15 @@ export class LocalChangesPane {
     this.moveButton.dataset.action = 'move-local-changes';
     const close = button(m('close'), () => { if (!this.destroyed) callbacks.close(); }, 'close', '', true); close.dataset.action = 'close-local-changes';
     const header = el('header', 'local-changes-heading panel-heading', icon('file'), this.headingTitle, this.headingCount, el('span', 'spacer'), this.moveButton, close);
-    const label = el('label', 'local-changes-message-label', m('message')); label.htmlFor = `${this.id}-message`;
-    this.message.id = `${this.id}-message`; this.message.name = 'commit-message'; this.message.rows = 2; this.message.maxLength = LOCAL_DRAFT_LIMIT;
-    this.message.dataset.action = 'local-commit-message'; setAttribute(this.message, 'aria-label', m('message')); setAttribute(this.message, 'title', m('shortcut'));
-    this.message.addEventListener('input', () => {
-      if (this.destroyed) return;
-      this.cancelPlacementDraft();
-      if (this.callbacks.context().repo?.id !== this.repoId) { this.update(); return; }
-      this.saveDraft(); this.hideComposerError(); this.callbacks.changed?.();
-    });
-    this.message.addEventListener('keydown', event => {
-      if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); void this.commit(); }
-    });
-    this.message.addEventListener('select', () => { if (!this.placementDraft) this.saveDraft(); });
-    this.message.addEventListener('blur', () => { if (!this.placementDraft) this.saveDraft(); });
-    const userDraftInteraction = (): void => this.cancelPlacementDraft();
-    for (const target of [this.message, this.viewport]) {
-      target.addEventListener('pointerdown', userDraftInteraction);
-      target.addEventListener('wheel', userDraftInteraction, { passive: true });
-      target.addEventListener('keydown', userDraftInteraction);
-    }
-    this.commitButton = button(m('commit'), () => { void this.commit(); }, 'check', 'primary local-changes-commit');
-    this.commitButton.dataset.action = 'commit-staged'; setAttribute(this.commitButton, 'aria-keyshortcuts', 'Control+Enter Meta+Enter');
-    this.composerError.id = `${this.id}-message-error`; this.composerError.hidden = true; this.composerError.setAttribute('role', 'alert');
-    this.composerTip.id = `${this.id}-message-tip`; this.message.setAttribute('aria-describedby', `${this.composerTip.id} ${this.composerError.id}`);
-    this.composer.append(label, this.message, el('div', 'local-changes-composer-bottom composer-bottom', this.commitButton, this.composerTip), this.composerError);
+    const cancelRestore = (): void => this.cancelPlacement();
+    this.viewport.addEventListener('pointerdown', cancelRestore);
+    this.viewport.addEventListener('wheel', cancelRestore, { passive: true });
+    this.viewport.addEventListener('keydown', cancelRestore);
     this.listNotice.hidden = true; this.listNotice.setAttribute('role', 'status'); this.listNotice.setAttribute('aria-live', 'polite');
     this.viewport.tabIndex = 0; this.viewport.setAttribute('role', 'tree'); setAttribute(this.viewport, 'aria-label', m('fileList')); setAttribute(this.viewport, 'title', m('keyboardHint'));
     this.viewport.addEventListener('keydown', event => this.listKeydown(event));
     this.viewport.addEventListener('scroll', () => { this.scheduleRows(); this.callbacks.changed?.(); });
-    this.viewport.append(this.rowsElement, this.placeholder); this.listElement.append(this.composer, this.listNotice, this.viewport);
+    this.viewport.append(this.rowsElement, this.placeholder); this.listElement.append(this.listNotice, this.viewport);
     this.copyButton = button(m('copyPath'), () => { const entry = this.currentEntry(); if (entry) callbacks.copy(entry.file.path); }, 'copy', '', true);
     this.copyButton.dataset.action = 'copy-local-file-path'; this.copyButton.hidden = true;
     const previewHeading = el('header', 'local-changes-diff-heading local-diff-heading', this.previewState, this.previewPath, el('span', 'spacer'), this.previewScope, this.copyButton);
@@ -161,13 +124,13 @@ export class LocalChangesPane {
     this.previewElement.append(previewHeading, this.diffContainer);
     this.splitter = resizer('horizontal', () => this.listSize, (next, final) => {
       this.listSize = next; this.applyListSize(); this.callbacks.listSize?.(next, final); this.callbacks.changed?.();
-    }, 70, () => Math.min(500, Math.max(140, this.element.clientHeight - this.composer.clientHeight - 150)), false, m('resizeList'));
+    }, 70, () => Math.min(500, Math.max(140, this.element.clientHeight - 150)), false, m('resizeList'));
     this.splitter.classList.add('local-changes-list-resizer'); this.splitter.dataset.action = 'resize-local-file-list';
     this.element.append(header, this.listElement, this.splitter, this.previewElement);
     this.observer = new ResizeObserver(() => {
-      this.restorePlacementDraft(); this.schedulePlacementDraft(); this.scheduleRows();
+      this.restorePlacement(); this.schedulePlacement(); this.scheduleRows();
     });
-    this.observer.observe(this.viewport); this.observer.observe(this.message);
+    this.observer.observe(this.viewport);
     this.applyListSize(); this.applyPlacement(); this.renderEmptyPreview();
   }
 
@@ -179,9 +142,10 @@ export class LocalChangesPane {
     const ownerChanged = repoChanged || this.ownerGeneration !== context.generation;
     const snapshotChanged = force || ownerChanged || this.working !== context.working || this.repoHead !== (repo?.head ?? null);
     const queryChanged = this.encoding !== context.settings.encoding;
-    if (ownerChanged) { this.cancelPlacementDraft(); this.cancelConfirmation(); this.pendingAction = null; }
+    if (ownerChanged) this.cancelPlacement();
     if (repoChanged) {
-      this.saveDraft(); this.repoId = nextRepo; this.restoreDraft(); this.selectedKey = null; this.activeKey = null; this.collapsed.clear(); this.viewport.scrollTop = 0; this.hideComposerError();
+      this.repoId = nextRepo; this.selectedKey = null; this.activeKey = null; this.collapsed.clear();
+      this.viewport.scrollTop = 0; this.viewport.scrollLeft = 0;
     }
     // Workspace visibility belongs to the owner; update() must not reopen a closed panel.
     this.listElement.hidden = false; this.previewElement.hidden = false;
@@ -191,7 +155,7 @@ export class LocalChangesPane {
     this.applyListSize();
     if (snapshotChanged) {
       const selectedPath = this.currentEntry()?.file.path;
-      this.generation++; this.requests.cancel('index');
+      this.generation++;
       this.groups = groupLocalChanges(repo && !repo.bare ? context.working : null);
       this.entries = new Map(this.groups.flatMap(group => group.entries.map(entry => [entry.key, entry] as const)));
       if (!this.selectedKey || !this.entries.has(this.selectedKey)) {
@@ -208,15 +172,8 @@ export class LocalChangesPane {
     else if (this.result && this.diffStatus === 'ready') this.diffView.set(this.result, this.diffSettings(), false);
   }
 
-  /** Presentation-only localization: DOM bindings update in place, without requests or draft/focus changes. */
+  /** Presentation-only localization: DOM bindings update in place, without requests or focus changes. */
   updateLocale(): void { if (!this.destroyed) this.diffView.updateLocale(); }
-  focusMessage(): void {
-    if (this.destroyed) return;
-    if (this.callbacks.context().repo?.id !== this.repoId) this.update();
-    this.message.focus({ preventScroll: true });
-    if (this.groups[0].entries.length === 0 && this.callbacks.context().repo) this.showComposerError(m('noStaged'));
-  }
-
   /** Does not invoke position(): the owner calls this after applying its placement state. */
   setPlacement(position: LocalChangesPosition, mount?: HTMLElement): void {
     if (this.destroyed) return;
@@ -224,12 +181,9 @@ export class LocalChangesPane {
     const target = mount ?? (position === 'workspace' ? this.element : undefined);
     const moving = position !== this.placement || Boolean(target && this.listElement.parentElement !== target);
     if (moving) {
-      // Capture before changing data-placement or detaching the editor; either can clamp browser scroll offsets.
-      this.restorePlacementDraft();
-      this.placementDraft ??= {
-        repoId: this.repoId, ownerGeneration: this.ownerGeneration, value: this.message.value,
-        start: this.message.selectionStart, end: this.message.selectionEnd, direction: this.message.selectionDirection,
-        scrollTop: this.message.scrollTop, scrollLeft: this.message.scrollLeft,
+      this.restorePlacement();
+      this.placementViewport ??= {
+        repoId: this.repoId, ownerGeneration: this.ownerGeneration,
         filesTop: this.viewport.scrollTop, filesLeft: this.viewport.scrollLeft, frames: 2,
       };
     }
@@ -238,59 +192,50 @@ export class LocalChangesPane {
       if (target === this.element) target.insertBefore(this.listElement, this.splitter); else target.append(this.listElement);
     }
     if (ownsFocus && focus?.isConnected && document.activeElement !== focus) focus.focus({ preventScroll: true });
-    this.restorePlacementDraft();
+    this.restorePlacement();
     if (moving) {
-      const captured = this.placementDraft;
-      // App's tree.mountLocal() runs after this method and may restore selection after focus, scrolling the textarea again.
-      queueMicrotask(() => { if (captured && this.placementDraft === captured) this.restorePlacementDraft(); });
-      this.schedulePlacementDraft();
+      const captured = this.placementViewport;
+      // The owner mounts the list in the tree after this method returns.
+      queueMicrotask(() => { if (captured && this.placementViewport === captured) this.restorePlacement(); });
+      this.schedulePlacement();
     }
     this.scheduleRows();
   }
 
   clear(): void {
     if (this.destroyed) return;
-    this.restorePlacementDraft(); this.cancelPlacementDraft(); this.cancelConfirmation(); this.saveDraft(); this.generation++; this.requests.cancelAll(); this.pendingAction = null; this.resetDiff(); this.repoId = ''; this.working = undefined;
+    this.cancelPlacement(); this.generation++; this.requests.cancelAll(); this.resetDiff(); this.repoId = ''; this.working = undefined;
     this.groups = groupLocalChanges(null); this.entries.clear(); this.selectedKey = null; this.activeKey = null; this.collapsed.clear(); this.prepareLayout(); this.renderRows();
-    this.message.value = ''; this.hideComposerError(); this.element.hidden = true; this.listElement.hidden = true; this.previewElement.hidden = true;
+    this.element.hidden = true; this.listElement.hidden = true; this.previewElement.hidden = true;
   }
   dispose(): void {
     if (this.destroyed) return;
-    this.destroyed = true; this.cancelPlacementDraft(); this.cancelConfirmation(); this.generation++; this.viewVersion++; this.requests.cancelAll(); this.observer.disconnect(); cancelAnimationFrame(this.frame);
-    this.diffView.destroy(); this.drafts.clear(); this.rows.clear(); this.entries.clear(); this.sideContents = {}; this.contentPending = null; this.diffPending = null; this.result = null;
+    this.destroyed = true; this.cancelPlacement(); this.generation++; this.viewVersion++; this.requests.cancelAll(); this.observer.disconnect(); cancelAnimationFrame(this.frame);
+    this.diffView.destroy(); this.rows.clear(); this.entries.clear(); this.sideContents = {}; this.contentPending = null; this.diffPending = null; this.result = null;
     disposeBindings(this.listElement); disposeBindings(this.previewElement); disposeBindings(this.element);
     this.listElement.remove(); this.previewElement.remove(); this.element.remove();
   }
   destroy(): void { this.dispose(); }
 
-  private cancelPlacementDraft(): void {
-    this.placementDraft = null; cancelAnimationFrame(this.placementFrame); this.placementFrame = 0;
+  private cancelPlacement(): void {
+    this.placementViewport = null; cancelAnimationFrame(this.placementFrame); this.placementFrame = 0;
   }
-  private restorePlacementDraft(): void {
-    const draft = this.placementDraft; if (!draft) return;
+  private restorePlacement(): void {
+    const saved = this.placementViewport; if (!saved) return;
     const context = this.callbacks.context();
-    if (this.destroyed || this.repoId !== draft.repoId || context.repo?.id !== draft.repoId || context.generation !== draft.ownerGeneration || this.message.value !== draft.value) { this.cancelPlacementDraft(); return; }
-    if (!this.message.isConnected || this.message.clientHeight <= 0) return;
-    // Selection/focus restoration itself may scroll the edit control. The saved viewport always wins last.
-    if (this.message.selectionStart !== draft.start || this.message.selectionEnd !== draft.end || this.message.selectionDirection !== draft.direction) this.message.setSelectionRange(draft.start, draft.end, draft.direction);
-    this.message.scrollTop = draft.scrollTop; this.message.scrollLeft = draft.scrollLeft;
-    this.viewport.scrollTop = draft.filesTop; this.viewport.scrollLeft = draft.filesLeft;
+    if (this.destroyed || this.repoId !== saved.repoId || context.repo?.id !== saved.repoId || context.generation !== saved.ownerGeneration) { this.cancelPlacement(); return; }
+    this.viewport.scrollTop = saved.filesTop; this.viewport.scrollLeft = saved.filesLeft;
   }
-  private schedulePlacementDraft(): void {
-    if (this.destroyed || !this.placementDraft || this.placementFrame) return;
+  private schedulePlacement(): void {
+    if (this.destroyed || !this.placementViewport || this.placementFrame) return;
     this.placementFrame = requestAnimationFrame(() => {
       this.placementFrame = 0;
-      const draft = this.placementDraft; if (!draft) return;
-      this.restorePlacementDraft();
-      if (this.placementDraft !== draft) return;
-      // Two paint turns cover the owner's synchronous reparent plus the subsequent ResizeObserver/layout pass.
-      if (--draft.frames > 0) this.schedulePlacementDraft();
-      else { this.placementDraft = null; this.saveDraft(); }
+      const saved = this.placementViewport; if (!saved) return;
+      this.restorePlacement();
+      if (this.placementViewport !== saved) return;
+      if (--saved.frames > 0) this.schedulePlacement();
+      else this.placementViewport = null;
     });
-  }
-  private cancelConfirmation(): void {
-    const dialog = this.confirmationDialog; this.confirmationDialog = null;
-    if (dialog?.isConnected) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
   }
   private applyPlacement(): void {
     for (const element of [this.element, this.listElement, this.previewElement]) element.dataset.placement = this.placement;
@@ -304,40 +249,11 @@ export class LocalChangesPane {
     this.element.style.setProperty('--local-list-size', `${this.listSize}px`);
     this.splitter?.setAttribute('aria-valuenow', String(Math.round(this.listSize)));
   }
-  private saveDraft(): void {
-    if (!this.repoId || this.destroyed) return;
-    this.drafts.set(this.repoId, { message: this.message.value, start: this.message.selectionStart, end: this.message.selectionEnd, direction: this.message.selectionDirection, scrollTop: this.message.scrollTop, scrollLeft: this.message.scrollLeft });
-  }
-  private restoreDraft(): void {
-    const draft = this.drafts.get(this.repoId); this.message.value = draft?.message ?? '';
-    this.message.setSelectionRange(draft?.start ?? 0, draft?.end ?? 0, draft?.direction ?? 'none'); this.message.scrollTop = draft?.scrollTop ?? 0; this.message.scrollLeft = draft?.scrollLeft ?? 0;
-  }
-  private showComposerError(message: Parameters<typeof setText>[1]): void { setText(this.composerError, message); this.composerError.hidden = false; this.message.setAttribute('aria-invalid', 'true'); }
-  private hideComposerError(): void { this.composerError.hidden = true; this.message.removeAttribute('aria-invalid'); }
-  private canWrite(context = this.callbacks.context()): boolean {
-    return !this.destroyed && Boolean(context.repo && !context.repo.bare && context.working) && context.repo?.id === this.repoId && context.working === this.working && context.repo.head === this.repoHead && context.generation === this.ownerGeneration && !context.busy && !context.loading && !context.error && !this.pendingAction;
-  }
-  private capture(): ActionCapture | null {
-    const context = this.callbacks.context();
-    return this.canWrite(context) && context.repo?.id === this.repoId && context.working ? { repoId: context.repo.id, head: context.repo.head, working: context.working, generation: this.generation, ownerGeneration: context.generation } : null;
-  }
-  private captureCurrent(capture: ActionCapture): boolean {
-    const context = this.callbacks.context();
-    return !this.destroyed && this.repoId === capture.repoId && context.repo?.id === capture.repoId && context.repo.head === capture.head && context.working === capture.working && this.generation === capture.generation && context.generation === capture.ownerGeneration && !context.loading && !context.busy && !context.error;
-  }
   private updatePresentation(): void {
-    const context = this.callbacks.context(), repo = context.repo, staged = this.groups[0].entries.length;
+    const context = this.callbacks.context(), repo = context.repo;
     this.headingCount.hidden = !repo || repo.bare || !context.working;
     if (!this.headingCount.hidden) { setText(this.headingCount, numberText(context.working!.files.length)); setAttribute(this.headingCount, 'title', m('changed', { count: numberText(context.working!.files.length) })); }
-    setAttribute(this.message, 'aria-label', repo ? m('messageFor', { repo: repo.name }) : m('message'));
-    setAttribute(this.message, 'placeholder', repo ? m('messagePlaceholder', { repo: repo.name }) : m('message'));
-    this.message.disabled = !repo || repo.bare;
-    const committing = this.pendingAction?.repoId === repo?.id && this.pendingAction?.kind === 'commit-staged';
-    setText(this.commitButton.querySelector('span')!, committing ? m('committing') : m('commit'));
-    this.commitButton.disabled = !this.canWrite(context) || !this.host.workingIndex;
-    setAttribute(this.commitButton, 'title', !this.host.workingIndex ? m('commitUnavailable') : m('shortcut'));
-    setText(this.composerTip, staged ? m('stagedOnly', { count: numberText(staged) }) : m('stageFirst'));
-    this.viewport.setAttribute('aria-busy', String(context.loading)); this.element.dataset.busy = String(context.busy || Boolean(this.pendingAction));
+    this.viewport.setAttribute('aria-busy', String(context.loading)); this.element.dataset.busy = String(context.busy);
     this.listNotice.hidden = !context.loading && !context.error;
     if (context.error) setText(this.listNotice, m('stale'));
     else if (context.loading) setText(this.listNotice, context.working ? m('refreshing') : m('loading'));
@@ -397,23 +313,16 @@ export class LocalChangesPane {
   private createRow(item: LocalChangeLayoutRow): RowElement {
     const element = el('div', item.entry ? 'local-changes-file changed-file' : 'local-changes-group change-group-heading');
     element.id = `${this.id}-row-${++this.nextRowId}`; element.setAttribute('role', 'treeitem'); element.tabIndex = -1;
-    const row: RowElement = { element, item, actions: [] };
+    const row: RowElement = { element, item };
     element.dataset.group = item.group; element.dataset.fileGroup = item.group;
     if (item.entry) {
       row.state = el('span', 'local-changes-file-state file-state'); row.state.setAttribute('aria-hidden', 'true');
       row.name = el('span', 'local-changes-file-name file-name'); row.directory = el('span', 'local-changes-file-directory file-directory');
-      const actions = el('span', 'local-changes-file-actions file-actions');
-      const stage = button(item.group === 'staged' ? m('unstage', { path: item.entry.file.path }) : m('stage', { path: item.entry.file.path }), () => {
-        if (row.item.entry) void this.fileAction(row.item.group === 'staged' ? 'unstage' : 'stage', [row.item.entry]);
-      }, item.group === 'staged' ? 'minus' : 'plus', '', true);
-      stage.dataset.action = item.group === 'staged' ? 'unstage-file' : 'stage-file'; actions.append(stage); row.actions.push(stage);
-      if (item.group !== 'staged') {
-        const remove = button(item.group === 'untracked' ? m('delete', { path: item.entry.file.path }) : m('discard', { path: item.entry.file.path }), () => {
-          if (row.item.entry) void this.fileAction(row.item.group === 'untracked' ? 'delete-untracked' : 'discard', [row.item.entry]);
-        }, item.group === 'untracked' ? 'close' : 'undo', item.group === 'untracked' ? 'danger-text' : '', true);
-        remove.dataset.action = item.group === 'untracked' ? 'delete-untracked-file' : 'discard-file'; actions.append(remove); row.actions.push(remove);
-      }
-      element.append(row.state, row.name, row.directory, actions);
+      element.append(row.state, row.name, row.directory);
+      element.addEventListener('contextmenu', event => {
+        event.preventDefault(); event.stopPropagation();
+        if (row.item.entry) this.fileMenu(row.item.entry, event.clientX, event.clientY);
+      });
       element.addEventListener('click', event => {
         if (this.destroyed || event.button > 0 || (event.target as Element).closest('button')) return;
         this.activeKey = row.item.key; this.viewport.focus({ preventScroll: true }); if (row.item.entry) void this.selectEntry(row.item.entry);
@@ -421,12 +330,7 @@ export class LocalChangesPane {
     } else {
       row.toggle = button(m('collapseGroup', { group: m(item.group) }), () => this.toggleGroup(row.item.group), 'down', 'local-changes-group-toggle', true);
       row.name = el('strong'); row.count = el('span', 'local-changes-count count-badge');
-      const all = button(item.group === 'staged' ? m('unstageGroup', { count: numberText(item.count) }) : m('stageGroup', { count: numberText(item.count) }), () => {
-        const entries = this.groups.find(group => group.id === row.item.group)?.entries ?? [];
-        if (entries.length) void this.fileAction(row.item.group === 'staged' ? 'unstage' : 'stage', entries);
-      }, item.group === 'staged' ? 'minus' : 'plus', 'local-changes-group-action', true);
-      all.dataset.action = item.group === 'staged' ? 'unstage-group' : 'stage-group'; all.dataset.group = item.group; row.actions.push(all);
-      element.append(row.toggle, row.name, row.count, el('span', 'spacer'), all);
+      element.append(row.toggle, row.name, row.count);
       element.addEventListener('click', event => { if (!this.destroyed && !(event.target as Element).closest('button')) this.toggleGroup(row.item.group); });
     }
     return row;
@@ -443,7 +347,7 @@ export class LocalChangesPane {
       element.setAttribute('aria-level', '2'); element.setAttribute('aria-setsize', String(item.count));
       element.setAttribute('aria-posinset', String(this.filePositions.get(item.key) ?? 1));
       setAttribute(element, 'aria-label', m('filePreview', { path: file.path, group: m(item.group) }));
-      setAttribute(element, 'title', m('filePreview', { path: file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path, group: m(item.group === 'staged' ? 'scopeStaged' : item.group === 'unstaged' ? 'scopeUnstaged' : 'scopeUntracked') }));
+      setAttribute(element, 'title', m('filePreview', { path: localFileLabel(item.entry), group: m(item.group === 'staged' ? 'scopeStaged' : item.group === 'unstaged' ? 'scopeUnstaged' : 'scopeUntracked') }));
       setText(row.state!, status); row.state!.classList.toggle('added', status === 'A' || item.group === 'untracked'); row.state!.classList.toggle('deleted', status === 'D');
       setText(row.name!, file.path.slice(slash + 1)); setText(row.directory!, slash >= 0 ? file.path.slice(0, slash) : '');
     } else {
@@ -451,9 +355,30 @@ export class LocalChangesPane {
       setText(row.name!, m(item.group)); setText(row.count!, numberText(item.count));
       setAttribute(row.toggle!, 'title', m(expanded ? 'collapseGroup' : 'expandGroup', { group: m(item.group) })); setAttribute(row.toggle!, 'aria-label', m(expanded ? 'collapseGroup' : 'expandGroup', { group: m(item.group) })); row.toggle!.setAttribute('aria-expanded', String(expanded));
       element.classList.toggle('is-collapsed', !expanded);
-      const label = m(item.group === 'staged' ? 'unstageGroup' : 'stageGroup', { count: numberText(item.count) }); setAttribute(row.actions[0], 'title', label); setAttribute(row.actions[0], 'aria-label', label);
     }
-    row.actions.forEach(control => { control.disabled = !this.canWrite(); });
+  }
+  private fileMenu(entry: LocalChangeEntry, x: number, y: number): void {
+    const { repo, generation, working } = this.callbacks.context();
+    if (this.destroyed || !repo || repo.id !== this.repoId || this.entries.get(entry.key) !== entry) return;
+    const status = localFileStatus(entry);
+    const open = async (kind: 'editor' | 'old' | 'new' | 'external'): Promise<void> => {
+      const current = this.callbacks.context();
+      if (this.destroyed || !current.repo?.trusted || current.repo.id !== repo.id || current.generation !== generation || current.working !== working || this.entries.get(entry.key) !== entry) return;
+      const request = this.requests.begin('file-tool'), query = localDiffQuery(current.repo, entry, current.settings, request.id);
+      try {
+        if (kind === 'editor') await this.host.openEditor(repo.id, query.path);
+        else if (kind === 'external') await this.host.externalDiff(query);
+        else await this.host.openSnapshot(query, kind);
+      } catch (error) { if (request.current()) this.callbacks.error(error); }
+      finally { request.finish(); }
+    };
+    contextMenu([
+      { label: history('files.openWorking'), icon: 'editor', dataAction: 'local-open-editor', disabled: !repo.trusted || status === 'D', action: () => void open('editor') },
+      { label: history('files.openOld'), icon: 'file', disabled: !repo.trusted || status === 'A' || status === '?', action: () => void open('old') },
+      { label: history('files.openNew'), icon: 'file', disabled: !repo.trusted || status === 'D', action: () => void open('new') },
+      { label: history('files.externalDiff'), icon: 'external', dataAction: 'local-external-diff', disabled: !repo.trusted, action: () => void open('external') },
+      { label: history('files.copyPath'), icon: 'copy', action: () => this.callbacks.copy(entry.file.path) },
+    ], { x, y }, this.viewport);
   }
   private toggleGroup(group: LocalChangeGroup): void {
     if (this.destroyed) return;
@@ -464,6 +389,11 @@ export class LocalChangesPane {
     if (this.destroyed || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || (event.target as Element).closest('button,input,textarea,select')) return;
     let index = this.activeKey ? this.rowPositions.get(this.activeKey) ?? 0 : 0;
     const current = this.layout.rows[index]; if (!current) return;
+    if (current.entry && (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) {
+      event.preventDefault(); event.stopPropagation(); const rect = this.rows.get(current.key)?.element.getBoundingClientRect();
+      if (rect) this.fileMenu(current.entry, rect.left, rect.bottom);
+      return;
+    }
     if (event.key === 'ArrowDown') index = Math.min(this.layout.rows.length - 1, index + 1);
     else if (event.key === 'ArrowUp') index = Math.max(0, index - 1);
     else if (event.key === 'Home') index = 0;
@@ -487,7 +417,7 @@ export class LocalChangesPane {
   private renderPreviewHeading(): void {
     const entry = this.currentEntry(); this.previewState.hidden = !entry; this.previewScope.hidden = !entry; this.copyButton.hidden = !entry;
     if (!entry) { setText(this.previewPath, m('chooseFile')); setText(this.previewState, ''); setText(this.previewScope, ''); this.previewPath.removeAttribute('title'); return; }
-    const path = entry.file.oldPath && entry.file.oldPath !== entry.file.path ? `${entry.file.oldPath} → ${entry.file.path}` : entry.file.path;
+    const path = localFileLabel(entry);
     setText(this.previewPath, path); setAttribute(this.previewPath, 'title', path); setText(this.previewState, localFileStatus(entry));
     setText(this.previewScope, m(entry.group === 'staged' ? 'scopeStaged' : entry.group === 'unstaged' ? 'scopeUnstaged' : 'scopeUntracked'));
     this.previewElement.dataset.path = entry.file.path; this.previewElement.dataset.group = entry.group;
@@ -560,68 +490,5 @@ export class LocalChangesPane {
       const content = { content: side === 'old' ? result.oldContent : result.newContent, binary: result.binary, truncated: result.truncated };
       this.sideContents[side] = content; return content;
     } finally { request.finish(); }
-  }
-
-  private async fileAction(kind: 'stage' | 'unstage' | 'discard' | 'delete-untracked', entries: readonly LocalChangeEntry[]): Promise<void> {
-    if (!entries.length || kind === 'delete-untracked' && entries.length !== 1) return;
-    const capture = this.capture(); if (!capture) return;
-    const files = localFileTargets(entries), pending = { repoId: capture.repoId, kind };
-    if (!files.length) return;
-    this.pendingAction = pending; this.updatePresentation(); this.renderRows();
-    let success = false;
-    try {
-      let confirmation: string | undefined;
-      if (kind === 'discard' || kind === 'delete-untracked') {
-        const deleting = kind === 'delete-untracked', expected = deleting ? files[0].path : 'discard';
-        const repo = this.callbacks.context().repo!;
-        const confirmationInput = input(m('confirmation')); confirmationInput.name = 'confirmation'; confirmationInput.autocomplete = 'off'; confirmationInput.spellcheck = false;
-        // formDialog trims standard fields; a local input preserves literal paths containing edge whitespace.
-        const body = el('div', '', el('pre', 'local-changes-confirm-paths mono', files.map(file => file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path).join('\n')),
-          field(m('confirmation'), confirmationInput, m(deleting ? 'deleteHint' : 'discardHint')));
-        const confirmationPending = formDialog({
-          title: m(deleting ? 'deleteTitle' : 'discardTitle'), description: m(deleting ? 'deleteDescription' : 'discardDescription', { repo: repo.name }),
-          body, confirm: m(deleting ? 'confirmDelete' : 'confirmDiscard'), danger: true, dataAction: deleting ? 'confirm-delete-untracked' : 'confirm-discard-working',
-          validate: () => confirmationInput.value === expected ? null : m('confirmationMismatch'),
-        });
-        const dialog = confirmationInput.closest('dialog'); this.confirmationDialog = dialog;
-        queueMicrotask(() => { if (confirmationInput.isConnected) confirmationInput.focus({ preventScroll: true }); });
-        const values = await confirmationPending;
-        if (this.confirmationDialog === dialog) this.confirmationDialog = null;
-        if (!values) return;
-        confirmation = expected;
-      }
-      if (!this.captureCurrent(capture)) { if (!this.destroyed && this.callbacks.context().repo?.id === capture.repoId) this.callbacks.error(new LocalizedError(m('indexChanged'))); return; }
-      success = await this.callbacks.execute({ kind, files, ...(confirmation ? { confirmation } : {}) }) !== false;
-    } catch (error) { if (!this.destroyed && this.callbacks.context().repo?.id === capture.repoId) this.callbacks.error(error); }
-    finally {
-      if (this.pendingAction === pending) this.pendingAction = null;
-      if (!this.destroyed) { this.update(success); this.callbacks.changed?.(); }
-    }
-  }
-  private async commit(): Promise<void> {
-    const capture = this.capture(); if (!capture) return;
-    if (!this.groups[0].entries.length) { this.showComposerError(m('noStaged')); return; }
-    const raw = this.message.value, message = raw.trim();
-    if (!message) { this.showComposerError(m('messageRequired')); this.message.focus({ preventScroll: true }); return; }
-    if (!this.host.workingIndex) { this.showComposerError(m('commitUnavailable')); return; }
-    this.hideComposerError(); this.saveDraft();
-    const pending = { repoId: capture.repoId, kind: 'commit-staged' as const }; this.pendingAction = pending; this.updatePresentation(); this.renderRows();
-    const request = this.requests.begin('index'), signing = this.callbacks.context().settings.commitSigning;
-    let success = false;
-    try {
-      const expectedIndex = await this.host.workingIndex(capture.repoId, request.id);
-      if (!request.current() || !this.captureCurrent(capture)) return;
-      if (!expectedIndex) throw new LocalizedError(m('commitUnavailable'));
-      request.finish();
-      success = await this.callbacks.execute({ kind: 'commit-staged', message, expectedHead: capture.head, expectedIndex, ...(signing === 'git' ? {} : { sign: signing === 'sign' }) }) !== false;
-      if (success && !this.destroyed) {
-        if (this.repoId === capture.repoId && this.message.value === raw) { this.message.value = ''; this.drafts.delete(capture.repoId); this.hideComposerError(); }
-        else if (this.repoId !== capture.repoId && this.drafts.get(capture.repoId)?.message === raw) this.drafts.delete(capture.repoId);
-      }
-    } catch (error) { if (!this.destroyed && this.callbacks.context().repo?.id === capture.repoId) this.callbacks.error(error); }
-    finally {
-      request.finish(); if (this.pendingAction === pending) this.pendingAction = null;
-      if (!this.destroyed) { this.update(success); this.callbacks.changed?.(); }
-    }
   }
 }

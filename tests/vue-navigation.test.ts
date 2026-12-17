@@ -348,12 +348,12 @@ describe('honest unknown summaries and localization', () => {
 });
 
 describe('targeted menu actions and session lifetime', () => {
-  it('contains every formal ActionKind once, plus synchronization, tools and settings', () => {
+  it('contains every formal ActionKind once, plus tools and settings without combined synchronization', () => {
     const protocol = readFileSync(new URL('../src/shared/protocol.ts', import.meta.url), 'utf8');
     const union = /export type ActionKind\s*=([\s\S]*?);/.exec(protocol)![1];
     const actualKinds = [...union.matchAll(/'([^']+)'/g)].map(match => match[1]).sort();
     const entries = REPOSITORY_MENU_GROUPS.flatMap(group => [...group.kinds]);
-    expect(entries.filter(kind => !['sync', 'terminal', 'editor', 'settings'].includes(kind)).sort()).toEqual(actualKinds);
+    expect(entries.filter(kind => !['terminal', 'editor', 'settings'].includes(kind)).sort()).toEqual(actualKinds);
     expect(new Set(entries).size).toBe(entries.length);
     expect(REPOSITORY_MENU_GROUPS.find(group => group.key === 'tools')?.kinds).toEqual(['terminal', 'editor']);
     expect(REPOSITORY_MENU_GROUPS.find(group => group.key === 'settings')?.kinds).toEqual(['identity', 'settings']);
@@ -450,8 +450,8 @@ describe('real Vue/Reka component rendering', () => {
     expect(html).toContain('Local changes: — (unknown)');
     expect(html).toContain('↑— (unknown) ↓— (unknown)');
     expect(html).toContain('Switch branch in literal');
-    expect(html).toContain('Synchronize literal');
-    expect(html).toContain('Commit staged changes in literal');
+    expect(html).not.toContain('sync-button'); expect(html).not.toContain('commit-button');
+    expect(html).toContain('tracking-count');
     expect(html).toContain('Refresh literal');
     expect(html).toContain('More actions for literal');
     expect(html).not.toContain('data-node-kind="branch"');

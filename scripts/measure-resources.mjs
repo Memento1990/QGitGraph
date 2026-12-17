@@ -25,7 +25,7 @@ const shells=document.querySelectorAll('.app-shell'),e=shells[0],form=[...docume
 return e?{rootCount:shells.length,repoPath:e.dataset.repoPath,repoHead:e.dataset.repoHead,taskState:e.dataset.taskState,taskSequence:e.dataset.taskSequence,configDirectory:e.dataset.configDirectory,hostMode:e.dataset.hostMode,actionBusy:e.dataset.actionBusy,locale:document.documentElement.lang,
  errors:[...document.querySelectorAll('.notice-strip.error[role=alert],.ch-error[role=alert],.hp-error[role=alert],.ci-state[role=alert],.dp-state[role=alert],[role=dialog] [role=alert]')].filter(visible).map(e=>e.textContent.trim()),
  dialogCount:[...document.querySelectorAll('[role="dialog"]')].filter(visible).length,openForm:!!form,openMode:form?.querySelector('select')?.value??null,openPath:form?.querySelector('.path-input input')?.value??null,
- trustVisible:visible(trust),trusted:trust?trust.classList.contains('trusted'):null,commitDisabled:document.querySelector('.repository-commandbar > button.primary')?.disabled??null,refreshReady:visible(refresh)&&refresh.disabled===false,
+ trustVisible:visible(trust),trusted:trust?trust.classList.contains('trusted'):null,hasWriter:!!document.querySelector('[data-action="commit-staged"],.ch-message,.ch-file-action'),refreshReady:visible(refresh)&&refresh.disabled===false,
  historyReady:visible(history)&&history.getAttribute('aria-busy')==='false',headRendered:!!e.dataset.repoHead&&!!history?.querySelector('[id="history-row-'+e.dataset.repoHead+'"]')}:null;`;
 
 export function parseResourceOptions(argv) {
@@ -58,7 +58,7 @@ export function assertResourceVueState(state, profile, previousSequence, expecte
     assert.equal(state.repoHead, expected.head, 'Vue resource HEAD must exactly match independent Git facts.');
     assert.equal(state.trustVisible, true, 'Actual read-only trust indicator must be visible.');
     assert.equal(state.trusted, false, 'Resource fixture must remain untrusted/read-only.');
-    assert.equal(state.commitDisabled, true, 'Read-only repository commit control must remain disabled.');
+    assert.equal(state.hasWriter, false, 'History inspection must not expose an independent staging form.');
   }
   return sequence;
 }
@@ -150,7 +150,7 @@ export function resourceProcessGroups(sample, binary, application) {
 export async function main(argv = process.argv.slice(2)) {
   const options = parseResourceOptions(argv);
   if (options.help) {
-    console.log('node scripts/measure-resources.mjs --binary <supplied-app.exe> --output <new-run> [--frontend vue|legacy] --driver <already-verified-driver> [--tauri-driver <existing-driver>] [--seconds 60] [--interactive-samples 5] [--installer <setup.exe>]\nDefault frontend is legacy. Vue uses the actual RepositoryOpenDialog and English aria/data selectors, exact fixture HEAD, explicit isolated profile and desktop mode, read-only without trust or network actions. A verified driver is mandatory even with --interactive-samples 0; zero omits optional latency samples only, never startup verification. Measures >=60s actual idle CPU/WS/private bytes on a fixed fresh local fixture; app PID plus creation-time identity, instrumentation separated and exact owned cleanup. Same-binary and repository before/after integrity are retained. No download/install/build/board writes; evidence is automated-test, not userusage or an assertion of final-release status.');
+    console.log('node scripts/measure-resources.mjs --binary <supplied-app.exe> --output <new-run> [--frontend vue|legacy] --driver <already-verified-driver> [--tauri-driver <existing-driver>] [--seconds 60] [--interactive-samples 5] [--installer <setup.exe>]\nDefault frontend is legacy. Vue uses the actual RepositoryOpenDialog and English aria/data selectors, exact fixture HEAD, explicit isolated profile and desktop mode, read-only without trust or network actions. A verified driver is mandatory even with --interactive-samples 0; zero omits optional latency samples only, never startup verification. Measures >=60s actual idle CPU/WS/private bytes on a fixed fresh local fixture; app PID plus creation-time identity, instrumentation separated and exact owned cleanup. Same-binary and repository before/after integrity are retained. No download/install/build; evidence is automated-test, not manual acceptance or an assertion of final-release status.');
     return;
   }
   const seconds = Number(options.seconds ?? 60), sampleCount = Number(options['interactive-samples'] ?? 5);

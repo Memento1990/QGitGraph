@@ -15,6 +15,7 @@ import LocalChangesPanel from '../src/components/LocalChangesPanel.vue';
 import ActionDialog from '../src/components/ActionDialog.vue';
 import SettingsDialog from '../src/components/SettingsDialog.vue';
 import CommitInspector from '../src/components/CommitInspector.vue';
+import MetadataDialog from '../src/components/MetadataDialog.vue';
 import DiffPanel from '../src/components/DiffPanel.vue';
 import SizeHandle from '../src/components/SizeHandle.vue';
 import { defaultState, type ChangedFile, type Commit, type CommitDetail, type DiffResult, type ExternalSession, type Host, type PersistedState, type Repository, type RepositorySnapshot } from '../src/shared/protocol';
@@ -27,10 +28,9 @@ import type { HistoryController } from '../src/controllers/history';
 vi.mock('../src/ui/app', () => { throw new Error('Formal Vue root imported legacy DOM App'); });
 vi.mock('../src/ui/dom', () => { throw new Error('Formal Vue root imported legacy DOM business adapter'); });
 vi.mock('../src/ui/diff-view', () => { throw new Error('Formal Vue root imported legacy diff renderer'); });
-vi.mock('../src/host/demo', () => { throw new Error('Formal Vue root imported demo/mock Host'); });
 
 // Automated, fixtures-only integration: real App/SFC setup, lifecycle, templates and controllers.
-// No DesktopHost, native/Git process, browser DOM business adapter, private root state or userusage.
+// No DesktopHost, native/Git process, browser DOM business adapter, or private root state edits.
 // Only Reka's browser/portal primitives are replaced. They never fabricate business state/results.
 vi.mock('reka-ui', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -186,12 +186,12 @@ function controlledFakeHost(saved = defaultState()) {
     submodules: vi.fn<Host['submodules']>().mockResolvedValue([]),
     discoverRepositories: vi.fn<Host['discoverRepositories']>().mockResolvedValue({ root: ROOT, repositories: [A, B].map(path => ({ path, components: [path.split('/').at(-1)!], marker: 'git-directory' })), complete: true, limit: null, warnings: [], directories: 2, entries: 2 }),
     probeRepository: vi.fn<NonNullable<Host['probeRepository']>>().mockImplementation(async item => ({ path: item.path, branch: null, head: null, trusted: false, bare: false, changes: null, staged: null, unstaged: null, untracked: null, ahead: null, behind: null, upstream: null })),
-    workingAction: vi.fn<NonNullable<Host['workingAction']>>().mockResolvedValue({ output: 'Literal fixture write result', operation: null }),
     action: vi.fn<Host['action']>().mockResolvedValue({ output: 'Literal fixture action result', operation: null }),
     repoConfig: vi.fn<Host['repoConfig']>().mockResolvedValue({ userName: 'Fixture', userEmail: 'fixture@example.test', globalUserName: '', globalUserEmail: '', signingKey: '', signCommits: false }),
     cancel: vi.fn<Host['cancel']>().mockResolvedValue(undefined),
+    externalDiff: vi.fn<Host['externalDiff']>().mockResolvedValue(undefined),
     openEditor: vi.fn<Host['openEditor']>().mockResolvedValue(undefined), openTerminal: vi.fn<Host['openTerminal']>().mockResolvedValue(undefined),
-    checkForUpdates: vi.fn<Host['checkForUpdates']>(), trustRepository: vi.fn<Host['trustRepository']>(),
+    trustRepository: vi.fn<Host['trustRepository']>(),
     onRepositoryChanged: vi.fn<Host['onRepositoryChanged']>().mockImplementation(async callback => { changeListener = callback; return unlistenRepository; }),
     onExternalSession: vi.fn<Host['onExternalSession']>().mockImplementation(async (_callback: (session: ExternalSession) => void) => unlistenExternal),
   };
@@ -252,15 +252,16 @@ beforeEach(() => {
 });
 afterEach(async () => { for (const app of mounted.splice(0)) app.unmount(); await settle(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); initI18n('en', []); });
 
-describe('real Vue App root integration (controlled Host fixtures, not native/userusage)', () => {
-  it('runs root setup/mounted/unmount, initializes exactly once and never invents a repository or starts network/usage', async () => {
+describe('real Vue App root integration (controlled Host fixtures, not native execution)', () => {
+  it('runs root setup/mounted/unmount, initializes exactly once and never invents a repository or starts network requests or writes', async () => {
     const f = mount(); await settle();
     expect(f.methods.loadState).toHaveBeenCalledOnce(); expect(f.methods.diagnostics).toHaveBeenCalledOnce();
     expect(f.methods.onRepositoryChanged).toHaveBeenCalledOnce(); expect(f.methods.onExternalSession).toHaveBeenCalledOnce();
     expect(f.methods.openRepository).not.toHaveBeenCalled(); expect(f.methods.snapshot).not.toHaveBeenCalled();
     expect(shell(f).props['data-repo-id']).toBe(''); expect(shell(f).props['data-task-state']).toBe('idle');
     expect(f.root.textContent).toContain('Open repository / directory'); expect(documentEvents.documentElement.dataset.theme).toBe('dark');
-    expect(f.methods.checkForUpdates).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    for (const method of [f.methods.saveState, f.methods.action, f.methods.externalDiff, f.methods.openEditor, f.methods.openTerminal, f.methods.trustRepository]) expect(method).not.toHaveBeenCalled();
     expect(f.warnings.filter(message => /recursive|undefined|invalid prop/i.test(message))).toEqual([]);
     f.unmount(); await settle();
     expect(documentEvents.removeEventListener).toHaveBeenCalledWith('keydown', expect.any(Function));
@@ -414,12 +415,17 @@ describe('real Vue App root integration (controlled Host fixtures, not native/us
     expect(shell(f).props['data-repo-id']).toBe(repository(A).id); expect(f.methods.openTerminal).not.toHaveBeenCalled();
   });
 
-  it('waits for the actual snapshot, unwraps nested root refs and expands local changes on the first valid snapshot', async () => {
+  it('waits for the actual snapshot, unwraps nested root refs and keeps the graph visible on the first valid snapshot', async () => {
     const f = mount(), waiting = deferred<RepositorySnapshot>(); await settle();
+    const idleSequence = shell(f).props['data-task-sequence'];
     f.methods.snapshot.mockReturnValueOnce(waiting.promise);
     const opening = f.emit(RepositoryOpenDialog, 'onRequest', { mode: 'repository', path: A, depth: 0 }); await settle();
     expect(f.methods.history).toHaveBeenCalledOnce(); expect(shell(f).props['data-repo-id']).toBe(repository(A).id);
     expect(shell(f).props['data-task-state']).toBe('running'); expect(local(f).state.snapshot).toBeNull();
+    const readingSequence = shell(f).props['data-task-sequence'];
+    expect(readingSequence).toBeGreaterThan(idleSequence);
+    await settle();
+    expect(shell(f).props['data-task-state']).toBe('running'); expect(shell(f).props['data-task-sequence']).toBe(readingSequence);
     expect(f.root.textContent).toContain('Working state unknown');
     waiting.resolve(snapshot()); await opening; await settle();
     expect(f.component(RepositorySidebar).props!.refs).toEqual(snapshot().refs);
@@ -429,38 +435,83 @@ describe('real Vue App root integration (controlled Host fixtures, not native/us
       ['staged', ['src/partial.ts']], ['unstaged', ['src/partial.ts']], ['untracked', ['new.txt']],
     ]);
     expect(shell(f).props['data-task-state']).toBe('idle');
-    expect(localColumn(f).style.display, 'the initial dirty snapshot must show the real local panel').not.toBe('none');
+    expect(shell(f).props['data-task-sequence']).toBeGreaterThan(readingSequence);
+    expect(f.methods.action).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled();
+    expect(localColumn(f).style.display, 'a dirty snapshot must not crowd out the graph').toBe('none');
+    expect(f.methods.diff).not.toHaveBeenCalled();
   });
 
   it('routes partially staged and untracked rows to actual HEAD→INDEX / INDEX→WORKTREE Host diffs', async () => {
-    const f = mount(); await settle(); await open(f);
+    const f = mount(); await settle();
+    Object.assign(f.observations.get(repository(A).id)!.working.files[0], { status: 'RM', oldPath: 'src/original.ts' });
+    await open(f); await f.emit(HistoryPanel, 'onOpenWorking'); await settle();
+    expect(localColumn(f).style.display).not.toBe('none');
+    const panel = withProp(f.root, 'data-testid', 'local-changes-panel');
+    expect(descendants(panel).some(node => node.type === 'textarea' || node.type === 'form' || node.props['data-action'])).toBe(false);
+    expect(find(row(f, 'staged', 'src/partial.ts'), '.ch-file-status').textContent).toBe('R');
+    expect(find(row(f, 'unstaged', 'src/partial.ts'), '.ch-file-status').textContent).toBe('M');
     await click(find(row(f, 'staged', 'src/partial.ts'), '.ch-file-open'));
     expect(f.methods.diff.mock.calls.at(-1)![0]).toMatchObject({ repoId: repository(A).id, base: repository(A).head, target: 'INDEX', staged: true, path: 'src/partial.ts' });
+    expect(f.methods.diff.mock.calls.at(-1)![0].oldPath).toBe('src/original.ts');
     expect(f.component(DiffPanel).props!.controller.state.status).toBe('ready');
     expect(f.root.textContent).toContain('fixture after');
     await click(find(row(f, 'unstaged', 'src/partial.ts'), '.ch-file-open'));
     expect(f.methods.diff.mock.calls.at(-1)![0]).toMatchObject({ repoId: repository(A).id, base: 'INDEX', target: 'WORKTREE', staged: false, path: 'src/partial.ts' });
-    await click(find(row(f, 'untracked', 'new.txt'), '.ch-file-open'));
+    expect(f.methods.diff.mock.calls.at(-1)![0].oldPath).toBeUndefined();
+    await click(find(row(f, 'untracked', 'new.txt'), '.ch-file-main'));
     expect(f.methods.diff.mock.calls.at(-1)![0]).toMatchObject({ repoId: repository(A).id, base: 'ROOT', target: 'WORKTREE', path: 'new.txt' });
-    expect(f.methods.workingAction).not.toHaveBeenCalled(); expect(f.methods.action).not.toHaveBeenCalled();
+    expect(f.methods.action).not.toHaveBeenCalled();
   });
 
-  it('toggles the same repository without reopening, preserves the user choice on refresh and restores per-repository drafts', async () => {
+  it('uses the requested working side for external tools without invoking Git actions or opening history', async () => {
+    const f = mount(); await settle();
+    Object.assign(f.observations.get(repository(A).id)!.working.files[0], { status: 'RM', oldPath: 'src/original.ts' });
+    await open(f); await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
+    async function tool(group: string, label: string) {
+      fire(find(row(f, group, 'src/partial.ts'), '.ch-file-main'), 'contextmenu'); await settle();
+      const menu = find(f.root, '.native-dialog'); expect(menu.textContent).not.toContain('Toggle reviewed status');
+      await click(menu.querySelectorAll('button').find(node => node.textContent.includes(label))!);
+    }
+    await tool('staged', 'External diff tool');
+    expect(f.methods.externalDiff.mock.calls[0][0]).toMatchObject({ repoId: repository(A).id, base: repository(A).head, target: 'INDEX', oldPath: 'src/original.ts' });
+    await tool('unstaged', 'External diff tool');
+    expect(f.methods.externalDiff.mock.calls[1][0]).toMatchObject({ base: 'INDEX', target: 'WORKTREE', path: 'src/partial.ts' });
+    expect(f.methods.externalDiff.mock.calls[1][0]).not.toHaveProperty('oldPath');
+    await tool('unstaged', 'Open working file in editor');
+    expect(f.methods.openEditor).toHaveBeenCalledExactlyOnceWith(repository(A).id, 'src/partial.ts');
+    expect(f.methods.action).not.toHaveBeenCalled(); expect(f.methods.diff).not.toHaveBeenCalled(); expect(f.methods.commitDetail).not.toHaveBeenCalled();
+  });
+
+  it('refreshes an open working diff and clears it when the chosen side vanishes', async () => {
+    const f = mount(); await settle(); await open(f); await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
+    await click(find(row(f, 'staged', 'src/partial.ts'), '.ch-file-main'));
+    const observation = f.observations.get(repository(A).id)!;
+    observation.repository.head = observation.working.head = oid('e');
+    await click(withProp(f.root, 'aria-label', 'Refresh current repository'));
+    expect(f.methods.diff.mock.calls.at(-1)![0]).toMatchObject({ base: oid('e'), target: 'INDEX' });
+    observation.working.files = [changed('src/partial.ts')];
+    await click(withProp(f.root, 'aria-label', 'Refresh current repository'));
+    expect(local(f).state.selected).toBeNull(); expect(f.root.querySelector('.local-preview')).toBeNull();
+    expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('toggles the same repository without reopening, preserves the user choice on refresh and returns to the graph on activation', async () => {
     const f = mount(); await settle(); await open(f);
     await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
     const before = localColumn(f).style.display, generation = shell(f).props['data-open-generation'];
     await f.emit(RepositorySidebar, 'onSelect', A); await settle();
     expect(localColumn(f).style.display === 'none').toBe(before !== 'none');
     expect(shell(f).props['data-open-generation']).toBe(generation); expect(f.methods.openRepository).toHaveBeenCalledOnce();
-    await input(find(f.root, '.ch-message'), 'Alpha unsaved fixture draft');
+    expect(localColumn(f).style.display).toBe('none');
     const choice = localColumn(f).style.display;
     await click(withProp(f.root, 'aria-label', 'Refresh current repository'));
     expect(localColumn(f).style.display).toBe(choice);
     await f.emit(RepositorySidebar, 'onSelect', B); await settle();
-    expect(find(f.root, '.ch-message').props.value).toBe('');
-    await input(find(f.root, '.ch-message'), 'Beta unsaved fixture draft');
+    expect(localColumn(f).style.display).toBe('none');
+    await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
+    expect(row(f, 'unstaged', 'beta-only.txt')).toBeDefined();
     await f.emit(RepositorySidebar, 'onSelect', A); await settle();
-    expect(find(f.root, '.ch-message').props.value).toBe('Alpha unsaved fixture draft');
+    expect(localColumn(f).style.display).toBe('none'); expect(f.methods.action).not.toHaveBeenCalled();
     expect(local(f).state.selected).toBeNull();
   });
 
@@ -474,6 +525,7 @@ describe('real Vue App root integration (controlled Host fixtures, not native/us
     lateDetail.resolve(detail(oid('a'), 'OBSOLETE DETAIL MUST NOT RENDER')); await settle();
     expect(f.root.textContent).not.toContain('OBSOLETE DETAIL MUST NOT RENDER');
     const lateDiff = deferred<DiffResult>(); f.methods.diff.mockReturnValueOnce(lateDiff.promise);
+    await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
     await click(find(row(f, 'unstaged', 'src/partial.ts'), '.ch-file-open'));
     await f.emit(RepositorySidebar, 'onSelect', B); await settle(); await f.emit(RepositorySidebar, 'onSelect', A); await settle();
     lateDiff.resolve({ ...patch, patch: patch.patch.replace('fixture after', 'OBSOLETE DIFF MUST NOT RENDER') }); await settle();
@@ -483,22 +535,31 @@ describe('real Vue App root integration (controlled Host fixtures, not native/us
 
   it('keeps write busy through the real result and post-write snapshot and blocks navigation until both settle', async () => {
     const f = mount(); await settle(); await open(f);
-    const writing = deferred<Awaited<ReturnType<NonNullable<Host['workingAction']>>>>(), refreshing = deferred<RepositorySnapshot>();
-    f.methods.workingAction.mockReturnValueOnce(writing.promise);
-    await click(withProp(row(f, 'unstaged', 'src/partial.ts'), 'data-action', 'stage-file'));
-    expect(f.methods.workingAction).toHaveBeenCalledOnce(); expect(shell(f).props['data-action-busy']).toBe(true);
+    const writing = deferred<Awaited<ReturnType<Host['action']>>>(), refreshing = deferred<RepositorySnapshot>();
+    f.methods.action.mockReturnValueOnce(writing.promise);
+    await f.emit(RepositorySidebar, 'onAction', { kind: 'commit', repoPath: A }); await settle();
+    const controller = actions(f); expect(controller.state.kind).toBe('commit');
+    await controller.setValue('message', 'Explicit follow-up'); await controller.submit();
+    expect(controller.state.phase).toBe('confirm'); expect(f.methods.action).not.toHaveBeenCalled();
+    const submission = controller.confirm(); await settle();
+    expect(f.methods.action).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'commit', mode: 'follow-up', repoId: repository(A).id }));
+    expect(shell(f).props['data-action-busy']).toBe(true);
+    expect(shell(f).props['data-task-state']).toBe('running');
+    const writingSequence = shell(f).props['data-task-sequence'];
     expect(withProp(f.root, 'aria-label', 'Refresh current repository').props.disabled).toBe(true);
     expect(f.root.textContent).not.toContain('Literal fixture write result');
     await f.emit(RepositorySidebar, 'onSelect', B); await f.emit(RepositorySidebar, 'onAction', { kind: 'terminal', repoPath: B }); await settle();
     expect(f.methods.openRepository).toHaveBeenCalledOnce(); expect(f.methods.openTerminal).not.toHaveBeenCalled();
     f.methods.snapshot.mockReturnValueOnce(refreshing.promise); writing.resolve({ output: 'Literal fixture write result', operation: null }); await settle();
     expect(shell(f).props['data-action-busy']).toBe(true); expect(f.root.textContent).not.toContain('Literal fixture write result');
-    refreshing.resolve(snapshot()); await settle();
+    expect(shell(f).props['data-task-state']).toBe('running'); expect(shell(f).props['data-task-sequence']).toBe(writingSequence);
+    refreshing.resolve(snapshot()); await submission; await settle();
     expect(shell(f).props['data-action-busy']).toBe(false); expect(f.root.textContent).toContain('Literal fixture write result');
+    expect(shell(f).props['data-task-state']).toBe('idle'); expect(shell(f).props['data-task-sequence']).toBeGreaterThan(writingSequence);
     await f.emit(RepositorySidebar, 'onSelect', B); await settle(); expect(shell(f).props['data-repo-id']).toBe(repository(B).id);
   });
 
-  it('binds repository menu/toolbar actions to their actual target and routes missing upstream to setup, never a fabricated sync', async () => {
+  it('binds menu actions to the actual target and only opens upstream setup on explicit request', async () => {
     const f = mount(); await settle(); await open(f);
     f.observations.get(repository(B).id)!.working.upstream = null;
     await f.emit(RepositorySidebar, 'onAction', { kind: 'settings', repoPath: B }); await settle();
@@ -508,10 +569,13 @@ describe('real Vue App root integration (controlled Host fixtures, not native/us
     const menu = f.component(RepositoryMenu, vnode => vnode.component!.props.repoPath === B);
     await menu.props!.onAction({ kind: 'terminal', repoPath: B }); await settle();
     expect(f.methods.openTerminal).toHaveBeenCalledExactlyOnceWith(repository(B).id);
-    const sync = descendants(find(f.root, '.repository-commandbar')).find(node => node.type === 'button' && node.textContent.startsWith('Sync changes'))!;
-    expect(sync).toBeDefined(); await click(sync);
+    const bar = find(f.root, '.repository-commandbar');
+    expect(bar.textContent).not.toContain('Sync changes');
+    expect(descendants(bar).some(node => node.type === 'button' && node.textContent.startsWith('Commit'))).toBe(false);
+    expect(actions(f).state.open).toBe(false);
+    await menu.props!.onAction({ kind: 'set-upstream', repoPath: B }); await settle();
     expect(actions(f).state.kind).toBe('set-upstream'); expect(actions(f).state.binding?.repoId).toBe(repository(B).id);
-    expect(f.methods.workingAction).not.toHaveBeenCalled(); expect(f.methods.action).not.toHaveBeenCalled();
+    expect(f.methods.action).not.toHaveBeenCalled();
     expect(f.root.textContent).not.toContain('Operation completed and refreshed.');
   });
 
@@ -543,6 +607,422 @@ describe('real Vue App root integration (controlled Host fixtures, not native/us
     expect(f.persisted.at(-1)!.repoSettings[repository(A).id]).toEqual({ theme: 'dark' });
     expect(f.persisted.at(-1)!.settings.theme).toBe('light'); expect(documentEvents.documentElement.dataset.theme).toBe('dark');
     expect(f.methods.history).toHaveBeenCalledOnce(); expect(f.methods.snapshot).toHaveBeenCalledOnce();
+  });
+
+  async function graphKey(key: string, options: Record<string, unknown> = {}) {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), { key, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...options });
+    if (options.element) Object.defineProperty(event, 'target', { value: options.element });
+    documentEvents.dispatchEvent(event); await settle(); return event.defaultPrevented;
+  }
+
+  it('Git Graph: hover waits for intent, reuses the same snapshot and ignores a late result after switching', async () => {
+    const f = mount(); await settle(); const lookup = vi.fn<Host['containment']>(); f.host.containment = lookup;
+    const late = deferred<Awaited<ReturnType<Host['containment']>>>();
+    lookup.mockResolvedValueOnce({ oid: oid('a'), head: true, refs: [{ ...snapshot().refs[0], name: 'visible-in-main' }] }).mockReturnValueOnce(late.promise);
+    await open(f); const first = find(f.root, '.hp-row');
+    fire(first, 'pointerenter'); await vi.advanceTimersByTimeAsync(90); fire(first, 'pointerleave');
+    await vi.advanceTimersByTimeAsync(600); expect(lookup).not.toHaveBeenCalled();
+    fire(first, 'pointerenter'); await vi.advanceTimersByTimeAsync(600); await settle();
+    expect(lookup).toHaveBeenCalledWith(repository(A).id, oid('a'), expect.any(String));
+    expect(find(f.root, '[role="tooltip"]').textContent).toContain('visible-in-main');
+    fire(first, 'pointerleave'); await settle(); expect(f.root.querySelector('[role="tooltip"]')).toBeNull();
+    fire(first, 'pointerenter'); await vi.advanceTimersByTimeAsync(600); await settle(); expect(lookup).toHaveBeenCalledOnce();
+    const next = withProp(f.root, 'id', 'history-row-' + oid('c'));
+    fire(first, 'pointerleave'); fire(next, 'pointerenter'); await vi.advanceTimersByTimeAsync(600); await settle();
+    expect(lookup).toHaveBeenCalledTimes(2); await open(f, B);
+    expect(f.methods.cancel).toHaveBeenCalledWith(lookup.mock.calls[1][2]);
+    late.resolve({ oid: oid('c'), head: false, refs: [] }); await settle();
+    expect(f.root.querySelector('[role="tooltip"]')).toBeNull(); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('Git Graph: author images are opt-in, hashed once per normalized address and lazy', async () => {
+    const digest = vi.fn(async () => new Uint8Array(32).fill(171).buffer);
+    vi.stubGlobal('crypto', { subtle: { digest }, randomUUID: () => 'avatar-test' });
+    const f = mount(); await settle(); await open(f);
+    expect(digest).not.toHaveBeenCalled(); expect(f.root.querySelector('img')).toBeNull();
+    const saved = defaultState(); saved.settings.avatars = true;
+    const other = mount(controlledFakeHost(saved)); await settle();
+    other.methods.history.mockResolvedValue({ commits: [{ ...commit(), email: '  Writer@Example.test ' }, { ...commit(oid('b')), email: 'writer@example.test' }, { ...commit(oid('c')), email: '' }], hasMore: false });
+    await open(other); await settle();
+    const images = other.root.querySelectorAll('img'); expect(images).toHaveLength(2);
+    expect(digest).toHaveBeenCalledOnce(); expect(digest).toHaveBeenCalledWith('SHA-256', new TextEncoder().encode('writer@example.test'));
+    for (const image of images) {
+      expect(image.props.src).toBe('https://www.gravatar.com/avatar/' + 'ab'.repeat(32) + '?s=32&d=identicon');
+      expect(image.props.loading).toBe('lazy'); expect(image.props.referrerpolicy).toBe('no-referrer');
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('Git Graph: new profiles use an inline inspector and explicit layouts survive', async () => {
+    expect(defaultState().settings.detailPosition).toBe('inline');
+    for (const position of ['inline', 'right', 'bottom'] as const) {
+      const saved = defaultState(); saved.settings.detailPosition = position;
+      const f = mount(controlledFakeHost(saved)); await settle(); await open(f);
+      await click(find(f.root, '.hp-row'));
+      const panel = find(f.root, '.ci-panel');
+      expect(Boolean(panel.closest('.hp-inline-inspector'))).toBe(position === 'inline');
+      expect(Boolean(panel.closest('.detail-host'))).toBe(position !== 'inline');
+      expect(find(f.root, '.history-split').matches('.' + position)).toBe(true);
+      expect(f.component(CommitInspector).props!.settings.detailPosition).toBe(position);
+    }
+  });
+
+  it('Git Graph: scrollToHead centers on first open without fetching details or overriding a saved view', async () => {
+    const saved = defaultState(); saved.settings.scrollToHead = true; saved.settings.showUncommitted = false;
+    const f = mount(controlledFakeHost(saved)); await settle();
+    const rows = Array.from({ length: 85 }, (_, i) => commit(i.toString(16).padStart(40, '0'))); rows[42] = commit();
+    f.methods.history.mockResolvedValue({ commits: rows, hasMore: false }); await open(f);
+    const list = find(f.root, '.hp-list');
+    expect(f.component(HistoryPanel).props!.selected).toBe(oid('a'));
+    expect(list.scrollTop).toBe(42 * 28 - (list.clientHeight - 28) / 2);
+    expect(f.methods.commitDetail).not.toHaveBeenCalled(); expect(f.methods.history).toHaveBeenCalledOnce();
+    list.scrollTop = 392; fire(list, 'scroll'); await settle(); await open(f, B); await open(f);
+    expect(find(f.root, '.hp-list').scrollTop).toBe(392);
+    expect(f.methods.commitDetail).not.toHaveBeenCalled();
+  });
+
+  it('Git Graph: autoCenterDetails only centers when the non-inline detail setting is enabled', async () => {
+    for (const enabled of [true, false]) {
+      const saved = defaultState(); saved.settings.detailPosition = 'right'; saved.settings.showUncommitted = false; saved.settings.autoCenterDetails = enabled;
+      const f = mount(controlledFakeHost(saved)); await settle();
+      const rows = Array.from({ length: 50 }, (_, i) => commit(i.toString(16).padStart(40, '0')));
+      f.methods.history.mockResolvedValue({ commits: rows, hasMore: false }); await open(f);
+      const list = find(f.root, '.hp-list'); await click(withProp(f.root, 'id', 'history-row-' + rows[15].oid));
+      expect(list.scrollTop).toBe(enabled ? 15 * 28 - (list.clientHeight - 28) / 2 : 0);
+      expect(f.methods.history).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('Git Graph: custom find and refresh bindings replace defaults and keep F5', async () => {
+    const saved = defaultState();
+    saved.settings.shortcuts = { find: 'Ctrl+Shift+F', refresh: 'Alt+R', head: 'Ctrl+H', stash: 'Ctrl+S' };
+    const f = mount(controlledFakeHost(saved)); await settle(); await open(f);
+    const search = find(f.root, '#history-search'), focus = vi.spyOn(search, 'focus'), select = vi.spyOn(search, 'select');
+    expect(await graphKey('f', { ctrlKey: true })).toBe(false);
+    expect(await graphKey('F', { metaKey: true, shiftKey: true })).toBe(true);
+    expect(focus).toHaveBeenCalledOnce(); expect(select).toHaveBeenCalledOnce();
+    const reads = f.methods.snapshot.mock.calls.length;
+    expect(await graphKey('r', { ctrlKey: true })).toBe(false);
+    expect(await graphKey('r', { altKey: true })).toBe(true);
+    expect(f.methods.snapshot).toHaveBeenCalledTimes(reads + 1);
+    expect(await graphKey('F5')).toBe(true); expect(f.methods.snapshot).toHaveBeenCalledTimes(reads + 2);
+  });
+
+  it('Git Graph: center a visible HEAD without resetting scope or rereading history', async () => {
+    const f = mount(); await settle();
+    const rows = Array.from({ length: 75 }, (_, i) => commit(i.toString(16).padStart(40, '0'))); rows[45] = commit();
+    f.methods.history.mockResolvedValue({ commits: rows, hasMore: true }); await open(f);
+    await f.emit(HistoryPanel, 'onQuery', { scope: { kind: 'head' } }); await settle();
+    const reads = f.methods.history.mock.calls.length, list = find(f.root, '.hp-list');
+    expect(await graphKey('h', { ctrlKey: true })).toBe(true);
+    expect(f.component(HistoryPanel).props!.selected).toBe(oid('a'));
+    expect(f.component(HistoryPanel).props!.query.scope).toEqual({ kind: 'head' });
+    expect(find(f.root, '.hp-list').props['aria-activedescendant']).toBe('history-row-' + oid('a'));
+    expect(list.scrollTop).toBe((45 + 1) * 28 - (list.clientHeight - 28) / 2);
+    expect(f.methods.history).toHaveBeenCalledTimes(reads);
+  });
+
+  it('Git Graph: cycles the current repository stashes in stash order without a Git write', async () => {
+    const f = mount(); await settle();
+    f.observations.get(repository().id)!.stashes = ['d','c'].map((key, i) => ({ selector: 'stash@{' + i + '}', oid: oid(key), message: 'stash ' + i, timestamp: 2 - i }));
+    f.methods.history.mockResolvedValue({ commits: [commit(),commit(oid('c')),commit(oid('d'))], hasMore: false }); await open(f);
+    for (const key of ['d','c','d']) {
+      expect(await graphKey('s', { ctrlKey: true })).toBe(true);
+      expect(f.component(HistoryPanel).props!.selected).toBe(oid(key));
+      expect(f.component(CommitInspector).props!.controller.state.detail.commit.oid).toBe(oid(key));
+      expect(f.methods.commitDetail.mock.calls.filter(([, id]) => id === oid(key))).toHaveLength(1);
+    }
+    expect(f.methods.action).not.toHaveBeenCalled();
+    await open(f, B); await graphKey('s', { ctrlKey: true });
+    expect(f.component(HistoryPanel).props!.selected).toBeNull();
+    expect(f.root.textContent).toMatch(/no stashes/i);
+  });
+
+  it('Git Graph: editable targets, IME and open dialogs keep their own key events', async () => {
+    const f = mount(); await settle(); await open(f);
+    const reads = f.methods.snapshot.mock.calls.length;
+    for (const options of [{ keyCode: 229 }, { isComposing: true }, { element: find(f.root, '#history-search') }, { shiftKey: true }]) {
+      expect(await graphKey('r', { ctrlKey: true, ...options })).toBe(false);
+    }
+    expect(await graphKey(',', { ctrlKey: true })).toBe(true);
+    expect(await graphKey('r', { ctrlKey: true })).toBe(false);
+    expect(f.methods.snapshot).toHaveBeenCalledTimes(reads);
+  });
+
+  it('Git Graph: copies the selected full OID without intercepting text selection', async () => {
+    const f = mount(); await settle(); await open(f);
+    const copy = vi.fn<Host['copy']>().mockResolvedValue(undefined); f.host.copy = copy;
+    await click(withProp(f.root, 'id', 'history-row-' + oid('c')));
+    const list = find(f.root, '.hp-list');
+    Object.assign(windowEvents, { getSelection: () => ({ isCollapsed: false, toString: () => 'selected text' }) });
+    expect(await graphKey('c', { ctrlKey: true, element: list })).toBe(false); expect(copy).not.toHaveBeenCalled();
+    Object.assign(windowEvents, { getSelection: () => null });
+    expect(await graphKey('c', { ctrlKey: true, element: list })).toBe(true); expect(copy).toHaveBeenCalledWith(oid('c'));
+  });
+
+  it('Git Graph: branch menu applies the explicit command order and never re-enables hidden actions', async () => {
+    const saved = defaultState(); saved.settings.contextActions = { branch: ['rebase', 'push', 'merge'] }; saved.settings.hiddenActions = ['push'];
+    const f = mount(controlledFakeHost(saved)); await settle(); await open(f);
+    const ref = { ...snapshot().refs[0], current: false, name: 'topic/work', fullName: 'refs/heads/topic/work' };
+    await f.emit(HistoryPanel, 'onRefContext', { ref, commit: commit(), event: {} }); await settle();
+    const items = descendants(find(f.root, '.native-dialog')).filter(node => node.props['data-graph-action']);
+    expect(items.map(item => item.props['data-graph-action'])).toEqual(['rebase', 'merge']);
+    await click(items[1]);
+    expect(actions(f).state.kind).toBe('merge'); expect(actions(f).state.values.target).toBe(ref.fullName);
+    expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('Git Graph: remote pull uses the longest remote prefix and preserves the nested branch name', async () => {
+    const f = mount(); await settle(); const snap = f.observations.get(repository().id)!;
+    snap.remotes.push({ ...snap.remotes[0], name: 'origin/team' });
+    const ref = { ...snap.refs[0], kind: 'remote' as const, current: false, name: 'origin/team/fix/a', fullName: 'refs/remotes/origin/team/fix/a' };
+    snap.refs.push(ref); await open(f);
+    await f.emit(HistoryPanel, 'onRefContext', { ref, commit: commit(), event: {} }); await settle();
+    await click(withProp(f.root, 'data-graph-action', 'pull'));
+    expect(actions(f).state.kind).toBe('pull'); expect(actions(f).state.values).toMatchObject({ remote: 'origin/team', branch: 'fix/a' });
+    expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('Git Graph: the stash row routes branch creation to its selector, not a revision or the first stash', async () => {
+    const f = mount(); await settle(); const snap = f.observations.get(repository().id)!;
+    snap.stashes = ['c','d'].map((v,i)=>({selector:'stash@{'+i+'}',oid:oid(v),message:v,timestamp:i})); await open(f);
+    await f.emit(HistoryPanel, 'onContext', { commit: { ...commit(oid('d')), nodeKind: 'stash' }, event: {} }); await settle();
+    await click(withProp(f.root, 'data-graph-action', 'stash-branch'));
+    expect(actions(f).state.kind).toBe('stash-branch'); expect(actions(f).state.values.target).toBe('stash@{1}');
+    expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('Git Graph: tag actions use the short tag name rather than duplicating the refs/tags prefix', async () => {
+    const f = mount(); await settle(); const snap = f.observations.get(repository().id)!;
+    const tag = { ...snap.refs[0], kind:'tag' as const, current:false, name:'release/1', fullName:'refs/tags/release/1' };
+    snap.refs.push(tag); await open(f);
+    await f.emit(HistoryPanel, 'onRefContext', { ref: tag, commit: commit(), event: {} }); await settle();
+    await click(withProp(f.root, 'data-graph-action', 'tag-push'));
+    expect(actions(f).state.values.target).toBe('release/1'); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('Git Graph: commit context comparison selects the target and reopens details', async () => {
+    const f = mount(); await settle(); await open(f);
+    const menu = async (key: string, label: string) => {
+      await f.emit(HistoryPanel, 'onContext', { commit: commit(oid(key)), event: {} }); await settle();
+      await click(descendants(f.root).find(n => n.type === 'button' && n.textContent === label)!);
+    };
+    await menu('a', 'Set comparison base'); await menu('c', 'Compare with base');
+    expect(f.methods.compare).toHaveBeenCalledOnce();
+    expect(f.component(HistoryPanel).props!.selected).toBe(oid('c'));
+    expect(f.component(CommitInspector).props!.controller.state.selection).toMatchObject({ kind: 'compare', base: oid('a'), target: oid('c') });
+  });
+
+  it('history parity: navigates real first and alternate parents and children, not adjacent rows', async () => {
+    const f = mount(); await settle();
+    const merge = { ...commit(), parents: [oid('c'), oid('d')] };
+    f.methods.history.mockResolvedValue({ commits: [merge, commit(oid('b')), commit(oid('c')), commit(oid('d'))], hasMore: false });
+    f.methods.commitDetail.mockImplementation(async (_, id) => id === merge.oid ? { ...detail(), commit: merge, base: merge.parents[0] } : detail(id));
+    await open(f); await click(find(f.root, '.hp-row'));
+    const list = find(f.root, '.hp-list');
+    for (const guard of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { defaultPrevented: true }, { target: find(f.root, '#inspector-file-filter') }]) {
+      fire(list, 'keydown', { key: 'ArrowDown', ctrlKey: true, ...guard });
+    }
+    expect(f.methods.commitDetail).toHaveBeenCalledOnce();
+    for (const [key, modifier, shiftKey, expected] of [
+      ['ArrowDown', 'ctrlKey', false, 'c'], ['ArrowUp', 'metaKey', false, 'a'],
+      ['ArrowDown', 'metaKey', true, 'd'], ['ArrowUp', 'ctrlKey', true, 'a'], ['ArrowUp', 'ctrlKey', false, 'a'],
+    ] as const) {
+      const preventDefault = vi.fn(); fire(list, 'keydown', { key, [modifier]: true, shiftKey, preventDefault }); await settle();
+      expect(f.component(HistoryPanel).props!.selected).toBe(oid(expected)); expect(preventDefault).toHaveBeenCalledOnce();
+      expect(f.component(CommitInspector).props!.controller.state.selected).toBe(oid(expected));
+    }
+    fire(list, 'keydown', { key: 'ArrowDown' }); await settle();
+    expect(f.component(HistoryPanel).props!.selected).toBe(oid('b')); expect(f.methods.history).toHaveBeenCalledOnce();
+  });
+
+  it('history parity: asks before following one of several matching children', async () => {
+    const f = mount(); await settle();
+    f.methods.history.mockResolvedValue({ commits: [commit(), ...['c', 'd'].map(id => ({ ...commit(oid(id), `child ${id}`), parents: [oid('a')] }))], hasMore: false });
+    await open(f); await click(find(f.root, '.hp-row')); fire(find(f.root, '.hp-list'), 'keydown', { key: 'ArrowUp', ctrlKey: true }); await settle();
+    expect(f.component(HistoryPanel).props!.selected).toBe(oid('a'));
+    const dialog = find(f.root, '.native-dialog'); expect(dialog.textContent).toContain('child c');
+    await click(dialog.querySelectorAll('button').find(node => node.textContent.includes('child d'))!);
+    expect(f.component(HistoryPanel).props!.selected).toBe(oid('d')); expect(f.methods.history).toHaveBeenCalledOnce();
+  });
+
+  it('history parity: restores graph, offscreen selection, inspector and file axes without reopening an inactive diff', async () => {
+    const f = mount(); await settle();
+    const commits = Array.from({ length: 120 }, (_, i) => commit(i.toString(16).padStart(40, '0')));
+    const files = Array.from({ length: 60 }, (_, i) => changed(`item-${i.toString().padStart(2, '0')}.ts`));
+    f.methods.history.mockResolvedValue({ commits, hasMore: false });
+    f.methods.commitDetail.mockImplementation(async (_, id) => ({ ...detail(id), body: 'long body\n'.repeat(30), files }));
+    await open(f); await click(find(f.root, '.hp-row')); await click(withProp(f.root, 'aria-expanded', false));
+    await input(find(f.root, '#inspector-file-filter'), 'item-'); await click(withProp(f.root, 'title', 'item-12.ts'));
+    await click(find(find(f.root, '.workbench-tabs'), 'button'));
+    const scroll = (selector: string, top: number, left = 0) => { const node = find(f.root, selector); node.scrollTop = top; node.scrollLeft = left; fire(node, 'scroll'); };
+    scroll('.hp-list', 917.5, 38); scroll('.ft-viewport', 221, 17); scroll('.ci-metadata', 62); await settle();
+    await open(f, B);
+    expect.soft(find(f.root, '.hp-list')).toMatchObject({ scrollTop: 0, scrollLeft: 0 });
+    expect(f.component(HistoryPanel).props!.selected).toBeNull(); expect(f.root.querySelector('.ci-panel')).toBeNull();
+    await click(find(f.root, '.hp-row')); scroll('.hp-list', 127, 8); await settle(); await open(f);
+    expect(f.component(HistoryPanel).props!.selected).toBe(commits[0].oid);
+    expect.soft(find(f.root, '.hp-list')).toMatchObject({ scrollTop: 917.5, scrollLeft: 38 });
+    expect(f.root.querySelector('.ci-metadata')?.scrollTop).toBe(62);
+    expect(find(f.root, '.ft-viewport')).toMatchObject({ scrollTop: 221, scrollLeft: 17 });
+    expect(find(f.root, '#inspector-file-filter').value).toBe('item-'); expect(find(f.root, '.ci-message-text').props.class).not.toContain('collapsed');
+    expect(withProp(f.root, 'title', 'item-12.ts').props['aria-selected']).toBe(true);
+    expect(f.root.querySelector('.dp-panel')).toBeNull(); expect(f.methods.diff).toHaveBeenCalledOnce();
+    expect(f.methods.history).toHaveBeenCalledTimes(3); expect(f.methods.commitDetail).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(f.persisted.at(-1)!.views[repository(A).id]).toMatchObject({ scrollTop: 917.5, scrollLeft: 38, detail: { path: 'item-12.ts', filesScrollTop: 221, filesScrollLeft: 17, scrollTop: 62, fullMessage: true } });
+    expect(f.persisted.at(-1)!.views[repository(B).id]).toMatchObject({ scrollTop: 127, scrollLeft: 8 });
+  });
+
+  it('history parity: restores only the active historical document and its exact diff axes and mode', async () => {
+    const f = mount(); await settle();
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i} ${'x'.repeat(100)}`);
+    f.methods.diff.mockResolvedValue({ ...patch, patch: `@@ -1,80 +1,80 @@\n-${lines.join('\n-')}\n+${lines.join('\n+')}\n` });
+    await open(f); await click(find(f.root, '.hp-row')); await click(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts'));
+    const mode = find(find(f.root, '.dp-toolbar'), 'select'); mode.value = 'split'; fire(mode, 'change'); await settle();
+    const viewport = find(f.root, '.dp-viewport');
+    expect(parseFloat(find(viewport, '.dp-canvas').style.height)).toBeGreaterThan(641 + viewport.clientHeight);
+    viewport.scrollTop = 641; viewport.scrollLeft = 19; fire(viewport, 'scroll'); await settle();
+    await open(f, B); expect(f.root.querySelector('.dp-panel')).toBeNull();
+    await open(f); expect(f.methods.diff).toHaveBeenCalledTimes(2);
+    expect(f.methods.diff.mock.calls[1][0]).toMatchObject({ repoId: repository(A).id, target: oid('a'), path: 'src/partial.ts' });
+    expect(find(f.root, '.dp-viewport')).toMatchObject({ scrollTop: 641, scrollLeft: 19 }); expect(find(f.root, '.dp-panel').props.class).toContain('is-split');
+    expect(f.component(CommitInspector).props!.controller.state.documents).toHaveLength(1);
+  });
+
+  it('history parity: never scans the history array or saves per scroll and flushes the last position', async () => {
+    const f = mount(); await settle();
+    f.methods.history.mockResolvedValue({ commits: Array.from({ length: 500 }, (_, i) => commit(i.toString(16).padStart(40, '0'))), hasMore: false });
+    await open(f); const list = find(f.root, '.hp-list'); fire(list, 'keydown', { key: 'End' }); await settle(); await vi.advanceTimersByTimeAsync(600);
+    const commits = f.component(HistoryPanel).props!.commits as Commit[], scan = vi.spyOn(commits, 'findIndex');
+    f.methods.saveState.mockClear();
+    for (let i = 1; i <= 20; i++) { list.scrollTop = 37 * i; fire(list, 'scroll'); await nextTick(); }
+    expect.soft(scan).not.toHaveBeenCalled(); scan.mockRestore();
+    expect(f.methods.saveState).not.toHaveBeenCalled(); await vi.advanceTimersByTimeAsync(600);
+    expect(f.methods.saveState).toHaveBeenCalledOnce(); expect(f.persisted.at(-1)!.views[repository(A).id].scrollTop).toBe(740);
+    expect(f.methods.history).toHaveBeenCalledOnce(); expect(f.methods.commitDetail).toHaveBeenCalledOnce(); expect(f.methods.diff).not.toHaveBeenCalled();
+    expect(f.component(HistoryPanel).props!.commits).toBe(commits);
+  });
+
+  it('history parity: only marks an active review after a successful matching editor open, never a failed or superseded one', async () => {
+    const f = mount(); await settle(); await open(f); await click(find(f.root, '.hp-row'));
+    const history = f.component(CommitInspector).props!.controller as HistoryController;
+    await click(find(find(f.root, '.ci-actions'), 'button'));
+    async function editor() {
+      fire(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts'), 'contextmenu'); await settle();
+      await click(find(f.root, '.native-dialog').querySelectorAll('button').find(node => node.textContent.includes('Open working file in editor'))!);
+    }
+    f.methods.openEditor.mockRejectedValueOnce(new Error('Editor failed')); await editor(); expect(history.state.review.reviewed.size).toBe(0);
+    const late = deferred<void>(); f.methods.openEditor.mockReturnValueOnce(late.promise); await editor();
+    await open(f, B); await open(f); expect(history.state.review.active).toBe(true);
+    late.resolve(); await settle(); expect(history.state.review.reviewed.size).toBe(0);
+    const pending = deferred<void>(); f.methods.openEditor.mockReturnValueOnce(pending.promise); await editor();
+    expect(history.state.review.reviewed.size).toBe(0); pending.resolve(); await settle();
+    expect(history.state.review.reviewed.has('src/partial.ts')).toBe(true); expect(f.methods.diff).not.toHaveBeenCalled();
+    expect(f.methods.openEditor).toHaveBeenCalledTimes(3);
+  });
+
+  it('history parity: does not apply a delayed search or parent navigation to the next repository', async () => {
+    const f = mount(); await settle();
+    const parent = oid('d');
+    f.methods.commitDetail.mockResolvedValueOnce({ ...detail(), commit: { ...commit(), parents: [parent] }, base: parent });
+    f.methods.history.mockResolvedValueOnce({ commits: [commit()], hasMore: true });
+    await open(f); await click(find(f.root, '.hp-row'));
+    const page = deferred<Awaited<ReturnType<Host['history']>>>(); f.methods.history.mockReturnValueOnce(page.promise);
+    await click(find(find(f.root, '.ci-parents'), 'button')); await input(find(f.root, '#history-search'), 'alpha only');
+    await open(f, B); page.resolve({ commits: [commit(parent)], hasMore: false }); await vi.advanceTimersByTimeAsync(400); await settle();
+    expect.soft(f.component(HistoryPanel).props!.query.search).toBe('');
+    expect.soft(find(f.root, '#history-search').value).toBe('');
+    expect(f.methods.commitDetail.mock.calls.map(call => call[0])).toEqual([repository(A).id]); expect(f.root.querySelector('.ci-panel')).toBeNull();
+  });
+
+  it('history parity: restores a comparison target, but a new selection beats the late restored comparison', async () => {
+    const f = mount(); await settle(); await open(f); await click(find(f.root, '.hp-row'));
+    fire(withProp(f.root, 'id', `history-row-${oid('c')}`), 'click', { shiftKey: true }); await settle();
+    await click(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts')); await open(f, B);
+    const comparison = deferred<ChangedFile[]>(); f.methods.compare.mockReturnValueOnce(comparison.promise); await open(f);
+    expect.soft(f.component(HistoryPanel).props!.selected).toBe(oid('c')); expect.soft(f.methods.compare).toHaveBeenCalledTimes(2);
+    await click(find(f.root, '.hp-row')); comparison.resolve([changed('src/partial.ts')]); await settle();
+    expect(f.component(CommitInspector).props!.controller.state.selection).toEqual({ kind: 'commit', oid: oid('a') });
+    expect(f.root.querySelector('.dp-panel')).toBeNull(); expect(f.methods.diff).toHaveBeenCalledOnce();
+  });
+
+  it('history parity: a fresh scroll supersedes pending restoration while the snapshot is delayed', async () => {
+    const saved = defaultState(); saved.views[repository(A).id] = { scope: { kind: 'all' }, search: '', searchMode: 'all', queryMode: 'filter', order: 'date',
+      scrollTop: 645, scrollLeft: 21, selected: oid('a'), detail: { selection: { kind: 'commit', oid: oid('a') }, path: 'src/partial.ts' } };
+    const f = mount(controlledFakeHost(saved)), gate = deferred<RepositorySnapshot>(); await settle();
+    f.methods.snapshot.mockReturnValueOnce(gate.promise); const opening = open(f); await settle();
+    const list = find(f.root, '.hp-list'); list.scrollTop = 66; list.scrollLeft = 19; fire(list, 'scroll'); await settle();
+    gate.resolve(snapshot()); await opening;
+    expect(f.component(HistoryPanel).props!.selected).toBeNull(); expect(list).toMatchObject({ scrollTop: 66, scrollLeft: 19 });
+    expect(f.methods.commitDetail).not.toHaveBeenCalled(); expect(f.methods.diff).not.toHaveBeenCalled();
+  });
+
+  it('history parity: preserves the current reading when a replacement repository fails to open', async () => {
+    const f = mount(); await settle(); await open(f); await click(find(f.root, '.hp-row'));
+    const list = find(f.root, '.hp-list'); list.scrollTop = 81; list.scrollLeft = 19; fire(list, 'scroll');
+    await click(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts'));
+    f.methods.openRepository.mockRejectedValueOnce(new Error('unavailable')); await open(f, B);
+    expect(shell(f).props['data-repo-id']).toBe(repository(A).id); expect(f.root.querySelector('.dp-viewport')).not.toBeNull();
+    expect(list).toMatchObject({ scrollTop: 81, scrollLeft: 19 }); expect(f.methods.diff).toHaveBeenCalledOnce();
+  });
+
+  it('history parity: does not rescan diff changes or replace the patch rows while scrolling', async () => {
+    const f = mount(); await settle(); await open(f); await click(find(f.root, '.hp-row')); await click(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts'));
+    const viewport = find(f.root, '.dp-viewport'), history = f.component(CommitInspector).props!.controller as HistoryController;
+    const rows = history.diff.state.rows, scan = vi.spyOn(rows.changes!, 'findIndex');
+    for (let i = 1; i <= 12; i++) { viewport.scrollTop = i; fire(viewport, 'scroll'); await nextTick(); }
+    expect.soft(scan).not.toHaveBeenCalled(); scan.mockRestore(); expect(history.diff.state.rows).toBe(rows); expect(f.methods.diff).toHaveBeenCalledOnce();
+  });
+
+  it('history parity: restores an exact saved parent and offscreen file after restart without replaying the previous document over a new tab', async () => {
+    const saved = defaultState(), parent = oid('d'), files = [changed('a.ts'), changed('b.ts')];
+    saved.views[repository(A).id] = { scope: { kind: 'head' }, search: '', searchMode: 'all', queryMode: 'filter', order: 'topo',
+      scrollTop: 220, scrollLeft: 11, selected: oid('a'), detail: { selection: { kind: 'commit', oid: oid('a'), parent }, path: 'b.ts', filesScrollTop: 32, filesScrollLeft: 13 },
+      filter: { diffMode: 'split', diffScrollTop: '21', diffScrollLeft: '7' } };
+    const f = mount(controlledFakeHost(saved)); await settle();
+    const mergeDetail = { ...detail(), commit: { ...commit(), parents: [oid('c'), parent] }, base: parent, files };
+    f.methods.commitDetail.mockResolvedValue(mergeDetail); await open(f);
+    expect(f.methods.commitDetail).toHaveBeenCalledExactlyOnceWith(repository(A).id, oid('a'), expect.any(String), parent);
+    expect(f.methods.diff.mock.calls[0][0]).toMatchObject({ base: parent, target: oid('a'), path: 'b.ts' });
+    expect(find(f.root, '.dp-viewport')).toMatchObject({ scrollTop: 21, scrollLeft: 7 });
+    await open(f, B); const gate = deferred<CommitDetail>(); f.methods.commitDetail.mockReturnValueOnce(gate.promise); await open(f);
+    await click(find(f.root, '.workbench-tabs').querySelectorAll('button')[1]); gate.resolve(mergeDetail); await settle();
+    expect(find(f.root, '.workbench-tabs').querySelectorAll('button')[1].props.class).toContain('active');
+    expect(f.root.querySelector('.dp-panel')).toBeNull(); expect(f.methods.diff).toHaveBeenCalledOnce();
+  });
+
+  it('history parity: does not resume a superseded review on another selection', async () => {
+    const f = mount(); await settle(); await open(f);
+    const pending = deferred<CommitDetail>(); f.methods.commitDetail.mockReturnValueOnce(pending.promise);
+    const start = f.emit(MetadataDialog, 'onResumeReview', { repoId: repository(A).id, selection: { kind: 'commit', oid: oid('a') } }); await settle();
+    await click(withProp(f.root, 'id', `history-row-${oid('c')}`)); pending.resolve(detail()); await start; await settle();
+    expect(f.component(CommitInspector).props!.controller.state.review.active).toBe(false);
+  });
+
+  it('history parity: horizontal scroll and restoration do not request another native page', async () => {
+    const f = mount(); await settle(); const page = { commits: [commit()], hasMore: true };
+    f.methods.history.mockResolvedValue(page); await open(f);
+    const list = find(f.root, '.hp-list'); list.scrollLeft = 32; fire(list, 'scroll'); await settle();
+    expect.soft(f.methods.history).toHaveBeenCalledOnce(); await open(f, B); await open(f);
+    expect(list.scrollLeft).toBe(32); fire(list, 'scroll'); await settle();
+    expect(f.methods.history).toHaveBeenCalledTimes(3);
+  });
+
+  it('history parity: keeps collapsed folders with the per-repository file position', async () => {
+    const f = mount(); await settle(); f.methods.commitDetail.mockImplementation(async (_, id) => ({ ...detail(id), files: [changed('folder/a.ts'), changed('other.ts')] }));
+    await open(f); await click(find(f.root, '.hp-row')); await click(withProp(f.root, 'title', 'folder'));
+    expect(withProp(f.root, 'title', 'folder').props['aria-expanded']).toBe(false);
+    await open(f, B); await click(find(f.root, '.hp-row')); expect(withProp(f.root, 'title', 'folder').props['aria-expanded']).toBe(true);
+    await open(f); expect(withProp(f.root, 'title', 'folder').props['aria-expanded']).toBe(false);
+    expect(f.methods.diff).not.toHaveBeenCalled();
+  });
+
+  it('history parity: a new query wins over a pending file restore', async () => {
+    const f = mount(); await settle(); await open(f); await click(find(f.root, '.hp-row')); await click(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts'));
+    await open(f, B); const pending = deferred<CommitDetail>(); f.methods.commitDetail.mockReturnValueOnce(pending.promise); await open(f);
+    await f.emit(HistoryQueryDialog, 'onApply', { search: 'Second loaded', queryMode: 'filter' }); await settle();
+    pending.resolve(detail()); await settle(); expect(f.root.querySelector('.dp-panel')).toBeNull(); expect(f.methods.diff).toHaveBeenCalledOnce();
   });
 
   it('distinguishes loaded filter from native full-history search and binds selection to the real inspector', async () => {

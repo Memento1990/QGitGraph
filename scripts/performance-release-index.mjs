@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-const output = resolve(process.argv[2] ?? 'artifacts/performance-0.2.1');
+const output = resolve(process.argv[2] ?? 'artifacts/reports/history/performance-0.2.1');
 const paths = {
   frontend: 'final-tests/frontend-review-fixed.json',
   'rust-unit': 'final-tests/rust-unit.json',

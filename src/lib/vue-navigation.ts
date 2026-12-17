@@ -19,7 +19,7 @@ export interface NavigationRepository {
   initialized?: boolean;
 }
 
-export type NavigationActionKind = ActionKind | 'sync' | 'terminal' | 'editor' | 'settings';
+export type NavigationActionKind = ActionKind | 'terminal' | 'editor' | 'settings';
 export interface NavigationAction { kind: NavigationActionKind; repoPath: string }
 export interface NavigationCheckout { ref: GitRef; localName?: string }
 
@@ -32,7 +32,7 @@ export const navigationMessages = defineMessages('vue-navigation', {
   loading: 'Loading…', trust: 'Directory and trust', parent: 'Return to parent repository',
   initialized: 'Initialized', uninitialized: 'Not initialized', branches: 'Branches', history: 'History',
   remotes: 'Remotes', repository: 'Repository', tools: 'Tools', settings: 'Settings', terminal: 'Open terminal',
-  editor: 'Open in editor', sync: 'Synchronize', commit: 'Commit', more: 'More actions', staged: 'Staged',
+  editor: 'Open in editor', more: 'More actions', staged: 'Staged',
   unstaged: 'Unstaged', untrusted: 'Not trusted — the main controller will request authorization before execution.',
   branchPicker: 'Switch branch', branchHint: 'Choose a local branch or tag. Remote branches require a new local name.',
   searchRefs: 'Find a branch or tag', localBranches: 'Local branches', remoteBranches: 'Remote branches',
@@ -48,7 +48,7 @@ export const navigationMessages = defineMessages('vue-navigation', {
   emptyTags: '没有标签。', emptyStashes: '没有储藏。', noCurrent: '请选择仓库。', noResults: '没有匹配项。',
   loading: '正在加载…', trust: '目录与信任', parent: '返回父仓库', initialized: '已初始化', uninitialized: '尚未初始化',
   branches: '分支', history: '历史', remotes: '远程仓库', repository: '仓库', tools: '工具', settings: '设置',
-  terminal: '打开终端', editor: '在编辑器中打开', sync: '同步', commit: '提交', more: '更多操作', staged: '已暂存',
+  terminal: '打开终端', editor: '在编辑器中打开', more: '更多操作', staged: '已暂存',
   unstaged: '未暂存', untrusted: '尚未信任 — 执行前由主控制器请求授权。', branchPicker: '切换分支',
   branchHint: '选择本地分支或标签。检出远程分支需要指定新本地分支名。', searchRefs: '查找分支或标签',
   localBranches: '本地分支', remoteBranches: '远程分支', noRefs: '没有匹配的引用。', close: '关闭', back: '返回',
@@ -320,7 +320,6 @@ const actionGroups = {
 export const REPOSITORY_MENU_GROUPS: readonly { key: RepositoryMenuGroupKey; kinds: readonly NavigationActionKind[] }[] =
   (['repository', 'branches', 'history', 'tags', 'stashes', 'remotes', 'tools', 'settings'] as const).map(key => ({
     key, kinds: [
-      ...(key === 'repository' ? ['sync' as const] : []),
       ...(Object.entries(actionGroups).filter(([, group]) => group === key).map(([kind]) => kind as ActionKind)),
       ...(key === 'tools' ? ['terminal' as const, 'editor' as const] : []),
       ...(key === 'settings' ? ['settings' as const] : []),

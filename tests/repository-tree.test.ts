@@ -295,11 +295,11 @@ function childClass(row: TestNode, name: string): TestNode {
 }
 
 describe('repository row summaries and targeted actions', () => {
-  it('always mounts branch plus exactly four actions, forwards the live candidate and anchor, and isolates keys/clicks', () => {
+  it('always mounts branch, refresh and more, forwards the live candidate and anchor, and isolates keys/clicks', () => {
     const { row, callbacks } = setup();
     const outer = row('group/outer');
     const controls = outer.findAll(node => node.tagName === 'BUTTON');
-    expect(controls.map(control => control.dataset.action)).toEqual(['repository-branch', 'repository-sync', 'repository-commit', 'repository-refresh', 'repository-more']);
+    expect(controls.map(control => control.dataset.action)).toEqual(['repository-branch', 'repository-refresh', 'repository-more']);
     expect(childClass(outer, 'repository-tree-branch-label').textContent).toBe('—');
     expect(childClass(outer, 'repository-tree-row-status').dataset.status).toBe('unknown');
     for (const control of controls) {

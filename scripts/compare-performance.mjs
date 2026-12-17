@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-const directory = resolve(process.argv[2] ?? 'artifacts/performance-0.2.1');
+const directory = resolve(process.argv[2] ?? 'artifacts/reports/history/performance-0.2.1');
 const beforeBytes = await readFile(join(directory, 'native-baseline-02/performance-report.json'));
 const optimizedRun = process.argv[3] ?? 'optimized-final-02';
 assert(/^[a-z0-9-]+$/.test(optimizedRun), 'Select a single local performance run directory.');

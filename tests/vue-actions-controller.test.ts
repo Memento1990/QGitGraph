@@ -2,7 +2,6 @@ import { createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionsController, ACTION_LABELS, type ActionControllerDeps } from '../src/controllers/actions';
-import { createLocalChangesController } from '../src/controllers/local-changes';
 import { initI18n, resolveText } from '../src/lib/i18n';
 import { DEFAULT_SETTINGS, type ActionKind, type ActionResult, type CommitDetail, type GitAction, type Host, type Repository, type RepositorySnapshot } from '../src/shared/protocol';
 import ActionDialog from '../src/components/ActionDialog.vue';
@@ -65,8 +64,6 @@ function fixture({ nativeCleanPreview = false, cleanOutput = 'Would remove liter
     snapshot: vi.fn<Host['snapshot']>().mockImplementation(async () => structuredClone(context.snapshot!)),
     commitDetail: vi.fn<Host['commitDetail']>().mockResolvedValue(detail()),
     repoConfig: vi.fn<Host['repoConfig']>().mockResolvedValue({ userName: 'Test', userEmail: 'test@example.com', globalUserName: 'Global', globalUserEmail: 'global@example.com', signingKey: '', signCommits: false }),
-    workingAction: vi.fn<NonNullable<Host['workingAction']>>().mockResolvedValue(result),
-    workingIndex: vi.fn<NonNullable<Host['workingIndex']>>().mockResolvedValue(`index-v1:${'a'.repeat(40)}`),
     cancel: vi.fn<Host['cancel']>().mockResolvedValue(undefined),
     openTerminal: vi.fn<Host['openTerminal']>().mockResolvedValue(undefined),
   };
@@ -158,10 +155,10 @@ describe('production Vue Git action controller coverage', () => {
     const submitting = actions.submit();
     expect(actions.state.busy).toBe(true); expect(actions.state.requestId).toMatch(/^vue-action-/);
     expect(await actions.submit()).toBe(false);
-    const local = createLocalChangesController(deps); expect(local.canWrite).toBe(false);
+    const other = createActionsController(deps); expect(await other.open('checkout', { target: 'topic' })).toBe(false); other.dispose();
     await settle(); host.snapshot.mockReturnValueOnce(refresh.promise); write.resolve(result); await settle();
     expect(callbacks.onResult).not.toHaveBeenCalled(); expect(actions.state.busy).toBe(true);
-    refresh.resolve(structuredClone(local.snapshot!)); expect(await submitting).toBe(true);
+    refresh.resolve(structuredClone(deps.getSnapshot()!)); expect(await submitting).toBe(true);
     expect(callbacks.onRefresh).toHaveBeenCalledBefore(callbacks.onResult); expect(actions.state.busy).toBe(false);
   });
 

@@ -26,7 +26,7 @@ try {
   $signature = Get-QGSignature $driver
   if ($signature.status -ne 'Valid' -or $signature.subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') { throw 'Edge WebDriver Microsoft Authenticode verification failed.' }
   $observed = & $driver --version
-  if ($LASTEXITCODE -ne 0 -or $observed -notmatch ('^MSEdgeDriver\s+'+[regex]::Escape($Version)+'\b')) { throw 'Verified driver returned the wrong requested version.' }
+  if ($LASTEXITCODE -ne 0 -or (Get-QGDriverVersion $observed) -ne $Version) { throw 'Verified driver returned the wrong requested version.' }
   $report.driver = [pscustomobject]@{ path=$driver; sha256=$signature.sha256; signature=$signature; version=([string]$observed).Trim() }
   $report.status = 'passed'
 } catch { $report.status='failed'; $report.error=$_.Exception.Message; throw }

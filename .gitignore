@@ -1,12 +1,15 @@
-/tools/taskboard/data/board.json
-/tools/taskboard/.local/
 node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
 .zcode/
+# 本地构建、临时目录、隔离夹具及私有验收证据
 artifacts/
 release/
+# 独立交互原型不进入正式应用；已跟踪的功能对照表继续保留
+/designs/repository-interactions/
+/designs/repository-interactions-vue/*
+!/designs/repository-interactions-vue/FEATURE-COMPARISON.md
 /backup/
 /backups/
 /tmp/

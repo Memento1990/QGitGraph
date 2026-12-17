@@ -6,12 +6,12 @@ import { FileTreeCache, fileWindow, type FileNode } from '../lib/diff';
 
 const props = withDefaults(defineProps<{
   files: readonly ChangedFile[]; selected?: string | null; reviewed?: ReadonlySet<string>;
-  view?: 'tree' | 'list'; compact?: boolean; filter?: string; scrollTop?: number; scrollLeft?: number;
+  view?: 'tree' | 'list'; compact?: boolean; filter?: string; collapsed?: string[]; scrollTop?: number; scrollLeft?: number;
 }>(), { selected: null, view: 'tree', compact: true, filter: '', scrollTop: 0, scrollLeft: 0 });
-const emit = defineEmits<{ open: [file: ChangedFile]; context: [value: { file: ChangedFile; event: MouseEvent | KeyboardEvent }]; scroll: [value: { filesScrollTop: number; filesScrollLeft: number }] }>();
+const emit = defineEmits<{ collapse: [paths: string[]]; open: [file: ChangedFile]; context: [value: { file: ChangedFile; event: MouseEvent | KeyboardEvent }]; scroll: [value: { filesScrollTop: number; filesScrollLeft: number }] }>();
 interface TreeRow { key: string; name: string; path: string; file?: ChangedFile; level: number; expanded: boolean; parent?: string }
 const viewport = ref<HTMLElement>(), top = ref(props.scrollTop), height = ref(300), focused = ref('');
-const collapsed = ref<ReadonlySet<string>>(new Set()), cache = new FileTreeCache<ChangedFile>();
+const collapsed = computed(() => new Set(props.collapsed)), cache = new FileTreeCache<ChangedFile>();
 const filtered = computed(() => { const text = props.filter.trim().toLocaleLowerCase(); return text ? props.files.filter(file => `${file.path} ${file.oldPath ?? ''}`.toLocaleLowerCase().includes(text)) : props.files; });
 const { text } = useLocale();
 const rows = computed<TreeRow[]>(() => {
@@ -31,7 +31,7 @@ const visible = computed(() => rows.value.slice(range.value.first, range.value.l
 const active = computed(() => focused.value || (props.selected ? `file:${props.selected}` : rows.value[0]?.key));
 const activeId = computed(() => visible.value.some(row => row.key === active.value) ? `file-tree-${encodeURIComponent(active.value ?? '')}` : undefined);
 let observer: ResizeObserver | undefined;
-function toggle(row: TreeRow): void { const value = new Set(collapsed.value); if (value.has(row.path)) value.delete(row.path); else value.add(row.path); collapsed.value = value; }
+function toggle(row: TreeRow): void { const value = new Set(collapsed.value); if (value.has(row.path)) value.delete(row.path); else value.add(row.path); emit('collapse', [...value]); }
 function activate(row: TreeRow): void { focused.value = row.key; if (row.file) emit('open', row.file); else toggle(row); }
 function onScroll(): void { if (!viewport.value) return; top.value = viewport.value.scrollTop; emit('scroll', { filesScrollTop: viewport.value.scrollTop, filesScrollLeft: viewport.value.scrollLeft }); }
 function reveal(index: number): void {
@@ -56,7 +56,7 @@ function keydown(event: KeyboardEvent): void {
   event.preventDefault(); focused.value = rows.value[next]?.key ?? row.key; reveal(next);
 }
 async function restore(): Promise<void> { await nextTick(); if (viewport.value) { viewport.value.scrollTop = props.scrollTop; viewport.value.scrollLeft = props.scrollLeft; top.value = viewport.value.scrollTop; } }
-watch(() => props.files, () => { focused.value = ''; collapsed.value = new Set(); void restore(); });
+watch(() => props.files, () => { focused.value = ''; void restore(); });
 watch(() => [props.scrollTop, props.scrollLeft], () => { if (viewport.value && (Math.abs(viewport.value.scrollTop - props.scrollTop) > 1 || Math.abs(viewport.value.scrollLeft - props.scrollLeft) > 1)) void restore(); });
 onMounted(() => { void restore(); if (viewport.value && typeof ResizeObserver !== 'undefined') { observer = new ResizeObserver(() => { height.value = viewport.value?.clientHeight || 300; }); observer.observe(viewport.value); } });
 onBeforeUnmount(() => { observer?.disconnect(); cache.clear(); });

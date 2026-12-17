@@ -4,7 +4,7 @@ import type {
   Host, PersistedState, Remote, Repository, RepositoryCandidate, RepositoryDiscovery, RepositorySnapshot, SettingsPatch,
   Stash, SubmoduleInfo, ViewState, WorkingState,
 } from '../shared/protocol';
-import { matchesCommit, type CommitFilter, type SearchMode } from '../lib/format';
+import { LruCache, matchesCommit, type CommitFilter, type SearchMode } from '../lib/format';
 import { HistoryLayoutCache, CoalescedRefresh, RefreshFlags } from '../lib/performance-models';
 import type { GraphRow } from '../lib/graph';
 import { buildRepositoryTree, clampRepositoryDepth, type RepositoryTreeData } from '../lib/repositories';
@@ -63,7 +63,7 @@ export interface WorkspaceMetadataState {
   stale: boolean;
   error: AppError | null;
 }
-export interface WorkspaceReveal { oid: string; repoId: string; generation: number; sequence: number }
+export interface WorkspaceReveal { oid: string; repoId: string; generation: number; sequence: number; centerOnly?: boolean }
 export interface WorkspaceController {
   repo: WorkspaceRepositoryState;
   directory: WorkspaceDirectoryState;
@@ -120,6 +120,7 @@ export interface WorkspaceController {
   replaceRepositoryPreferences(patch: SettingsPatch): Promise<boolean>;
   updateLayout(patch: Partial<PersistedState['layout']>): void;
   saveView(patch: Partial<ViewState>): void;
+  queueView(userIntent?: boolean): void;
   setDirectoryPreferences(patch: Partial<Pick<DirectoryScopeState, 'width' | 'collapsed' | 'collapsedPaths'>>): void;
   removeRecent(path: string): void;
   setVisibleCandidates(candidates: readonly RepositoryCandidate[]): void;
@@ -147,7 +148,10 @@ function sameCandidate(a: RepositoryCandidate, b: RepositoryCandidate): boolean 
 }
 
 /** DOM-free owner of one active native repository. Host, stores and caches are never deep-proxied. */
-export function createWorkspaceController(host: Host): WorkspaceController {
+export function createWorkspaceController(host: Host, views?: {
+  capture(): Pick<ViewState, 'scrollTop' | 'scrollLeft' | 'detail' | 'filter' | 'collapsed'>;
+  restore(view: ViewState): void;
+}): WorkspaceController {
   const error = shallowRef<AppError | null>(null), notice = shallowRef<StatusResult | null>(null);
   const report = (value: unknown): AppError => { const issue = appError(value); error.value = issue; return issue; };
   const fail = (code: string, message: string): false => { report({ code, message }); return false; };
@@ -174,7 +178,8 @@ export function createWorkspaceController(host: Host): WorkspaceController {
     if (sort !== 'recent') items.sort((a, b) => (sort === 'name' ? a.name.localeCompare(b.name) : 0) || a.path.localeCompare(b.path));
     return items;
   });
-  const view = computed(() => repo.current ? state.value.views[repo.current.id] ?? null : null);
+  const viewRevision = shallowRef(0);
+  const view = computed(() => { void viewRevision.value; return repo.current ? state.value.views[repo.current.id] ?? null : null; });
   const refs = computed(() => repo.snapshot?.refs ?? []), stashes = computed(() => repo.snapshot?.stashes ?? []);
   const remotes = computed(() => repo.snapshot?.remotes ?? []);
   const working = computed(() => repo.current?.trusted && !repo.current.bare && repo.snapshot?.repository.trusted ? repo.snapshot.working : null);
@@ -230,17 +235,27 @@ export function createWorkspaceController(host: Host): WorkspaceController {
     const discovery = directory.discovery;
     scheduler.setScope(directory.scope?.root ?? null, discovery && discovery.root === directory.scope?.root ? discovery.repositories : []);
   }
+  // Remember only depth, never another repository's commits. A partially restored page is not a new reading.
+  const loadedDepth = new LruCache<number>(64);
+  let restoring = false, viewTimer: ReturnType<typeof setTimeout> | undefined;
+  function queueView(userIntent = false): void {
+    if (disposed || !repo.current || repo.loading) return;
+    if (userIntent && restoring) { restoring = false; ++intent; }
+    clearTimeout(viewTimer); viewTimer = setTimeout(() => saveView(), 160);
+  }
   function saveView(patch: Partial<ViewState> = {}): void {
-    const active = repo.current; if (!active || disposed) return;
-    const previous = store.state.views[active.id], query = history.query;
-    const filter = { ...previous?.filter, ...patch.filter };
+    clearTimeout(viewTimer);
+    const active = repo.current; if (!active || disposed || restoring || repo.loading) return;
+    const previous = store.state.views[active.id], query = history.query, reading = views?.capture();
+    const filter = { ...(reading ? reading.filter : previous?.filter), ...patch.filter };
     for (const key of ['author', 'hash', 'refs', 'after', 'before'] as const) {
       delete filter[key]; if (query.filter?.[key]) filter[key] = query.filter[key]!;
     }
-    store.state.views[active.id] = { ...previous, ...patch, scrollTop: patch.scrollTop ?? previous?.scrollTop ?? 0, scope: structuredClone(query.scope),
+    if (history.ready) loadedDepth.set(active.id, history.commits.length);
+    store.state.views[active.id] = { ...previous, ...reading, ...patch, scrollTop: patch.scrollTop ?? reading?.scrollTop ?? previous?.scrollTop ?? 0, scope: structuredClone(query.scope),
       search: query.search, searchMode: query.searchMode, queryMode: query.queryMode, order: query.order,
       selected: history.selected, filter };
-    queueState();
+    viewRevision.value++; store.queue();
   }
   function replaceCommits(commits: readonly Commit[]): void { history.commits = markRaw([...commits]); topologyRevision++; }
   function attachRefs(commits: readonly Commit[]): readonly Commit[] {
@@ -380,7 +395,7 @@ export function createWorkspaceController(host: Host): WorkspaceController {
     replaceCommits([]); history.hasMore = false; history.offset = 0; history.loading = false;
     history.ready = false; history.stale = false; history.cancelled = false; history.error = null; history.selected = null;
     metadata.submodules = markRaw([]); metadata.loading = false; metadata.stale = false; metadata.error = null;
-    reveal.value = null; layout.clear();
+    reveal.value = null; restoring = false; layout.clear();
   }
   async function closeCurrent(clearLast = true): Promise<boolean> {
     saveView(); ++repo.generation; resetActive();
@@ -435,7 +450,7 @@ export function createWorkspaceController(host: Host): WorkspaceController {
       if (!valid()) return false;
       resetActive(true); repo.current = markRaw(opened);
       history.query = restoredQuery(store.state.views[opened.id]);
-      const saved = store.state.views[opened.id];
+      const saved = store.state.views[opened.id]; restoring = Boolean(saved);
       store.state.lastRepo = opened.path;
       store.state.recent = [{ path: opened.path, name: opened.name }, ...store.state.recent.filter(item => item.path !== opened.path)].slice(0, 30);
       if (!scopeRoot) { directory.scope = null; directory.discovery = null; directory.pendingScope = null; store.state.directoryScope = null; summaryScope(); }
@@ -446,15 +461,22 @@ export function createWorkspaceController(host: Host): WorkspaceController {
       if (!current(generation, opened)) return false;
       let restored = true;
       if (intent === epoch && restoringHistoryGeneration === historyGeneration && history.ready && !history.cancelled) {
-        const desired = Math.min(MAX_COMMITS, Math.max(settings.value.initialLoad, Math.ceil((saved?.scrollTop ?? 0) / settings.value.rowHeight) + 60));
+        const desired = loadedDepth.get(opened.id) ?? (saved?.scrollTop ? Math.min(MAX_COMMITS, Math.ceil(saved.scrollTop / settings.value.rowHeight) + 60) : 0);
         while (saved && history.hasMore && history.commits.length < desired && intent === epoch && current(generation, opened)) {
           const before = history.commits.length;
           if (!await loadHistory(false)) { restored = false; break; }
           if (history.commits.length === before) break;
         }
-        if (intent === epoch && current(generation, opened)) history.selected = saved?.selected ?? null;
+        if (intent === epoch && current(generation, opened) && restored && !history.cancelled) {
+          restoring = false; history.selected = saved?.selected ?? null;
+          if (saved) views?.restore(saved);
+          else if (settings.value.scrollToHead && repo.current?.head && visibleCommits.value.some(c => c.oid === repo.current?.head)) {
+            history.selected = repo.current.head;
+            reveal.value = { oid: repo.current.head, repoId: opened.id, generation, sequence: ++sequence, centerOnly: true };
+          }
+        }
       }
-      if (current(generation, opened)) saveView();
+      if (!saved && current(generation, opened)) saveView();
       return current(generation, opened) && values.every(Boolean) && restored;
     } catch (issue) { if (valid()) { repo.error = report(issue); repo.stale = Boolean(repo.snapshot); } return false; }
     finally { if (generation === repo.generation) { repo.loading = false; repo.openingPath = null; } request.finish(); refreshQueue.resume(); }
@@ -510,7 +532,7 @@ export function createWorkspaceController(host: Host): WorkspaceController {
   }
   async function setQuery(patch: Partial<WorkspaceHistoryQuery>): Promise<boolean> {
     if (disposed || actionBusy.value) return false;
-    const previous = nativeQueryKey(); ++intent;
+    const previous = nativeQueryKey(); restoring = false; ++intent;
     const next = { ...history.query, ...patch };
     const scope = normalizeHistoryScope(next.scope);
     if (!scope) return fail('INVALID_HISTORY_SCOPE', 'The history scope is invalid.');
@@ -520,7 +542,7 @@ export function createWorkspaceController(host: Host): WorkspaceController {
     if (previous === nativeQueryKey() && !history.cancelled) return true;
     return loadHistory(true);
   }
-  function select(oid: string | null): void { if (disposed) return; ++intent; history.selected = oid; saveView(); }
+  function select(oid: string | null): void { if (disposed) return; restoring = false; ++intent; history.selected = oid; saveView(); }
   async function revealOid(oid: string, resetQuery = false): Promise<boolean> {
     if (!isImmutableOid(oid)) return fail('INVALID_OID', 'A full immutable commit OID is required.');
     const target = repo.current; if (!target || blocked()) return false;
@@ -540,12 +562,13 @@ export function createWorkspaceController(host: Host): WorkspaceController {
     if (!visibleCommits.value.some(commit => commit.oid === oid)) {
       result('info', 'The commit was not found in the current history query.', 'commit-not-visible'); return false;
     }
-    history.selected = oid; reveal.value = { oid, repoId: target.id, generation, sequence: ++sequence }; saveView(); return true;
+    restoring = false; history.selected = oid; reveal.value = { oid, repoId: target.id, generation, sequence: ++sequence }; saveView(); return true;
   }
   async function revealHead(): Promise<boolean> {
     const head = repo.current?.head;
     if (!head) { result('info', 'The repository has no HEAD commit.', 'head-unborn'); return false; }
-    return revealOid(head, true);
+    const searching = history.query.queryMode === 'search' && Boolean(history.query.search.trim());
+    return revealOid(head, searching || !visibleCommits.value.some(commit => commit.oid === head));
   }
   async function cancel(scope: 'history' | 'directory' | 'open' | 'all' = 'history'): Promise<boolean> {
     ++intent;
@@ -677,7 +700,7 @@ export function createWorkspaceController(host: Host): WorkspaceController {
     error, notice, status, reveal, init, openRepository, openDirectory, pickRepository: () => pick('repository'),
     pickDirectory: () => pick('directory'), selectRepository, closeRepository, closeDirectory, deactivate: closeRepository,
     refresh, loadMore: () => loadHistory(false), setQuery, select, revealOid, revealHead, cancel, setTrust, savePreferences, replaceRepositoryPreferences,
-    updateLayout, saveView, setDirectoryPreferences, removeRecent, setVisibleCandidates: values => { summaryScope(); scheduler.setVisible(values); },
+    updateLayout, saveView, queueView, setDirectoryPreferences, removeRecent, setVisibleCandidates: values => { summaryScope(); scheduler.setVisible(values); },
     refreshSummaries: path => scheduler.refresh(path), setActionBusy, applySnapshot,
     refreshAfterAction: (id, generation) => repo.current?.id === id && repo.generation === generation ? refresh() : Promise.resolve(false),
     flush, dismissError: () => { error.value = null; }, dismissNotice: () => { notice.value = null; }, dispose,

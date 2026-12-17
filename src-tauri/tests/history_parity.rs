@@ -3,7 +3,7 @@
 
 use qgitgraph_lib::{
     git::GitService,
-    model::{HistoryPage, HistoryQuery, Repository},
+    model::{HistoryPage, HistoryQuery, Repository, RepositorySnapshot},
 };
 use serde_json::{json, Value};
 use std::{
@@ -15,6 +15,8 @@ use std::{
     process::{Command, Stdio},
 };
 use tempfile::TempDir;
+
+mod support;
 
 const REQUEST: &str = "history-parity";
 
@@ -31,7 +33,7 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::Builder::new()
             .prefix("qgitgraph-history-parity-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let path = root.path().join("仓库 with spaces");
         let home = root.path().join("isolated home");
@@ -780,6 +782,110 @@ async fn unicode_config_subsections_and_readonly_submodule_state_are_supported()
     assert_eq!(absent[0].index_oid.as_ref(), Some(&child_root));
 }
 
+// Snapshot bytes, not just status, so child index/refs/config/object writes
+// cannot pass as read-only. All inputs remain owned by this TempDir.
+fn snapshot_files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    fn visit(root: &Path, directory: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = fs::symlink_metadata(&path).unwrap();
+            assert!(!metadata.file_type().is_symlink());
+            if metadata.is_dir() {
+                visit(root, &path, out);
+            } else {
+                out.push((
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    fs::read(path).unwrap(),
+                ));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    visit(directory, directory, &mut files);
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
+}
+
+async fn readonly_snapshot(f: &Fixture, repo: &Repository) -> RepositorySnapshot {
+    let path = Path::new(&repo.path);
+    let _transaction = f
+        .service
+        .repository_transaction(repo, REQUEST)
+        .await
+        .unwrap();
+    let before = snapshot_files(path);
+    let snapshot = f.service.snapshot(repo, REQUEST).await.unwrap();
+    assert_eq!(snapshot_files(path), before);
+    snapshot
+}
+
+async fn assert_index_fingerprint(f: &Fixture, path: &str, stage: impl Fn(&str)) {
+    let _request = f.service.begin_request(REQUEST).unwrap();
+    stage("version one");
+    let v1 = f.git(&["rev-parse", &format!(":{path}")]);
+    let displayed = readonly_snapshot(f, &f.repo).await;
+    assert_eq!(displayed.working.files.len(), 1);
+    assert_eq!(displayed.working.files[0].path, path);
+    assert_eq!(displayed.working.files[0].status, "M.");
+    assert_eq!(
+        readonly_snapshot(f, &f.repo).await.fingerprint,
+        displayed.fingerprint
+    );
+
+    stage("version two");
+    assert_ne!(v1, f.git(&["rev-parse", &format!(":{path}")]));
+    let fresh = readonly_snapshot(f, &f.repo).await;
+    // Only the index content changed; all visible snapshot inputs are identical.
+    let visible =
+        |s: &RepositorySnapshot| json!([s.repository, s.working, s.refs, s.stashes, s.remotes]);
+    assert_eq!(visible(&displayed), visible(&fresh));
+    assert_ne!(fresh.fingerprint, displayed.fingerprint);
+}
+
+#[tokio::test]
+async fn snapshot_fingerprint_binds_staged_blobs_with_identical_paths_and_xy_without_writes() {
+    let f = Fixture::new();
+    f.write("tracked.txt", "base\n");
+    f.commit("root");
+    assert_index_fingerprint(&f, "tracked.txt", |version| {
+        f.write("tracked.txt", version);
+        f.git(&["add", "--", "tracked.txt"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn snapshot_fingerprint_binds_gitlink_oids_with_identical_paths_and_xy_without_writes() {
+    let f = Fixture::new();
+    let source = Fixture::new();
+    source.write("child.txt", "base\n");
+    source.commit("child root");
+    f.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "--quiet",
+        "--",
+        source.path.to_str().unwrap(),
+        "module",
+    ]);
+    let child = f.path.join("module");
+    f.configure(&child);
+    f.commit("parent recorded child");
+    assert_index_fingerprint(&f, "module", |version| {
+        fs::write(child.join("child.txt"), version).unwrap();
+        f.git_at(&child, &["add", "--", "child.txt"]);
+        f.git_at(&child, &["commit", "--quiet", "--message", version]);
+        f.git(&["add", "--", "module"]);
+        assert_eq!(
+            f.git(&["rev-parse", ":module"]),
+            f.git_at(&child, &["rev-parse", "HEAD"])
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn unborn_snapshot_has_null_actual_head_and_not_stale_repository_metadata() {
     let f = Fixture::new();
@@ -828,7 +934,10 @@ async fn bare_unborn_and_detached_snapshots_query_actual_head_and_branch() {
         .trim()
         .to_owned();
     f.git_at(&path, &["update-ref", "refs/heads/main", &oid]);
-    let attached = f.service.snapshot(&repo, REQUEST).await.unwrap();
+    let attached = readonly_snapshot(&f, &repo).await;
+    assert!(attached.repository.bare);
+    assert!(attached.working.files.is_empty());
+    assert!(!path.join("index").exists());
     assert_eq!(attached.repository.head.as_ref(), Some(&oid));
     assert_eq!(attached.working.branch.as_deref(), Some("main"));
     f.git_at(&path, &["update-ref", "--no-deref", "HEAD", &oid]);

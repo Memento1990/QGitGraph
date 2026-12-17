@@ -112,7 +112,7 @@ struct Preview {
     options: Options,
     request_id: String,
     cancellation: CancellationToken,
-    issued: Instant,
+    expires_at: Instant,
     snapshot: Option<Snapshot>,
 }
 
@@ -123,9 +123,9 @@ pub(in crate::git) struct CleanStore {
 
 impl CleanStore {
     fn prune(&mut self) {
-        self.previews.retain(|_, preview| {
-            preview.issued.elapsed() < TTL && !preview.cancellation.is_cancelled()
-        });
+        let now = Instant::now();
+        self.previews
+            .retain(|_, preview| now < preview.expires_at && !preview.cancellation.is_cancelled());
     }
 
     fn bytes(&self) -> usize {
@@ -318,7 +318,7 @@ impl GitService {
                         options,
                         request_id: action.request_id.clone(),
                         cancellation: cancellation.clone(),
-                        issued: Instant::now(),
+                        expires_at: Instant::now() + TTL,
                         snapshot: None,
                     },
                 );
@@ -752,7 +752,7 @@ mod tests {
     use serde_json::json;
 
     async fn fixture() -> (tempfile::TempDir, GitService, Repository) {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(crate::sandbox::scratch()).unwrap();
         let home = directory.path().join("home");
         let root = directory.path().join("clean native 中文");
         fs::create_dir(&home).unwrap();
@@ -885,7 +885,7 @@ mod tests {
             .previews
             .get_mut(&token)
             .unwrap()
-            .issued = Instant::now() - TTL - Duration::from_secs(1);
+            .expires_at = Instant::now();
         assert_eq!(
             action(&service, &repo, "clean-native-expired", Some(&token))
                 .await

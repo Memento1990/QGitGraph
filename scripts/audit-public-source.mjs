@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { SOURCE_ENTRIES, assertPublicSourcePath, assertSourceOutput, assertSourceOutputParents, materializeSourceCandidate, readSourceSnapshot } from './lib/source-archive.mjs';
+import { safeRelative } from './lib/release.mjs';
 import { PROJECT, isMain, parseArgs } from './lib/run.mjs';
 
 const privatePatterns = [
@@ -32,9 +33,14 @@ export async function auditPublicSource({ root = PROJECT, staged, candidateRoot,
   if (output) { assertSourceOutput(root, output, candidateRoot); await assertSourceOutputParents(output); }
   if (output && writeCandidate) assertSourceOutput(root, output, writeCandidate);
   const captured = await readSourceSnapshot(root, { candidateRoot, reviewedManifest });
-  // Include staged additions/modifications/deletions in the path gate, even when
-  // outside source boundaries. Unchanged allowlisted index files are still read.
-  for (const path of captured.stagedPaths) auditPath(path);
+  // Only a real staged D can retire a path outside the current allowlist. It
+  // must still be a safe relative path; additions/modifications (or missing
+  // metadata) keep the strict public-source gate. No deleted bytes are packaged.
+  const deleted = new Set(captured.source.kind === 'git-index' ? captured.stagedChanges?.filter(change => change.status === 'D').map(change => change.path) : []);
+  for (const path of captured.stagedPaths) {
+    if (deleted.has(path)) safeRelative(path);
+    else auditPath(path);
+  }
   const findings = [];
   let totalBytes = 0;
   for (const file of captured.files) {
@@ -51,7 +57,7 @@ export async function auditPublicSource({ root = PROJECT, staged, candidateRoot,
   if (writeCandidate) await materializeSourceCandidate(candidateRoot ?? root, writeCandidate, captured);
   const report = { schemaVersion: 1, kind: 'public-source-audit', status: 'passed', staged: indexMode, source: captured.source,
     fileCount: captured.files.length, totalBytes, reviewedEntries: SOURCE_ENTRIES, files: captured.files,
-    scope: 'All allowlisted index blobs plus staged path changes, or explicitly reviewed/isolated candidate bytes. Denied output/secret/log filenames and bounded text secret/private-path patterns remain enforced. This is not a proof of absence of every possible sensitive datum.' };
+    scope: 'All allowlisted index blobs plus staged path changes (only actual staged deletions may retire safe relative paths outside the allowlist), or explicitly reviewed/isolated candidate bytes. Denied output/secret/log filenames and bounded text secret/private-path patterns remain enforced. This is not a proof of absence of every possible sensitive datum.' };
   if (output) { const file = resolve(output); await mkdir(dirname(file), { recursive: true }); await writeFile(file, JSON.stringify(report, null, 2), { flag: 'wx' }); }
   return report;
 }

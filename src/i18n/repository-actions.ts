@@ -2,8 +2,6 @@ import { defineMessages } from '../lib/i18n';
 
 const en = {
   branch: 'Switch branch in {name}',
-  sync: 'Synchronize {name}',
-  commit: 'Commit staged changes in {name}',
   refresh: 'Refresh {name}',
   more: 'More actions for {name}',
   actions: 'Actions for {name}',
@@ -31,8 +29,6 @@ const en = {
 
 const zh = {
   branch: '切换 {name} 的分支',
-  sync: '同步 {name}',
-  commit: '提交 {name} 的已暂存修改',
   refresh: '刷新 {name}',
   more: '{name} 的更多操作',
   actions: '{name} 的操作',

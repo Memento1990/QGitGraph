@@ -7,7 +7,7 @@ import { WebDriver } from './desktop.mjs';
 import { PROJECT } from './run.mjs';
 import {
   ROOT_KINDS, SUITES, RUN_BUDGET_MS, SCOPE, SELECTORS, READ_VUE_DOM, NATIVE_WINDOW_PROBE, FULL_REQUIRED_SCENARIOS, requiredLabels, coverageFor,
-  parseOptions, assertRootContract, assertFourRoots, assertWideLayout, assertGroups, assertIndexOnly, assertCommitOnly, assertUsageRecords,
+  parseOptions, assertRootContract, assertFourRoots, assertWideLayout, assertGroups,
   resultStatus, selectOption, localFile, commitRow, fileRow,
 } from '../test-vue-desktop.mjs';
 
@@ -17,11 +17,6 @@ const profile = resolve('pure-test-owned-profile');
 const repo = resolve('pure-test-owned-repo');
 const output = resolve(PROJECT, 'artifacts/pure-test-unused-run');
 const shell = () => ({ shell: { path: '', head: '', mode: 'desktop', profile, task: 'idle', sequence: '10' } });
-function snapshot() {
-  return { identity: { path: repo, gitDir: resolve(repo, '.git'), bare: false }, head: oid('a'), headFile: { sha256: 'a'.repeat(64) }, index: { sha256: 'b'.repeat(64) }, status: 'nul-base64-porcelain',
-    tracked: [{ path: 'overlap 中文.txt', oid: oid('b'), mode: '100644', stage: '0', working: { sha256: 'c'.repeat(64), bytes: 12 } }, { path: 'keep.txt', oid: oid('c'), mode: '100644', stage: '0', working: { sha256: 'd'.repeat(64), bytes: 10 } }],
-    untracked: [{ path: 'delete me 中文.txt', working: { sha256: 'e'.repeat(64), bytes: 5 } }], refs: [`refs/heads/main ${oid('a')} commit`, `refs/tags/untouched ${oid('c')} commit`] };
-}
 function navigation() {
   return { roots: ROOT_KINDS.map((kind, index) => ({ kind, level: '1', context: index ? repo : null, box: { width: 300, height: 27 } })), repositories: [{ path: repo, current: 'true' }] };
 }
@@ -41,7 +36,7 @@ test('entry is import-safe, strict and native fixture-only', () => {
   assert.throws(() => parseOptions(['--binary', 'b', '--driver', 'd', '--output', resolve(PROJECT, 'public-native-evidence')]));
   assert.throws(() => parseOptions(['--binary', 'b', '--driver', 'd', '--output', resolve(PROJECT, 'artifacts')]));
   assert(RUN_BUDGET_MS > 0 && RUN_BUDGET_MS <= 600_000);
-  for (const phrase of ['No repository argument', 'run-owned', 'read-only', 'explicit native UI trust', 'exact PID plus creation time', 'automated-test, never userusage', 'No download']) assert(SCOPE.includes(phrase));
+  for (const phrase of ['No repository argument', 'run-owned', 'read-only', 'explicit native UI trust', 'exact PID plus creation time', 'automated-test, never manual acceptance', 'No download']) assert(SCOPE.includes(phrase));
 });
 test('root diagnostics require desktop mode, exact profile and monotonic integral sequence', () => {
   assert.equal(assertRootContract(shell(), profile, 9), 10);
@@ -60,28 +55,10 @@ test('wide viewport needs real bounded sidebar and viable main area, not root la
   assertWideLayout(view);
   for (const mutate of [value => { value.sidebar.width = 1093; }, value => { value.main.width = 350; }, value => { value.viewport.scrollWidth = 1800; }, value => { value.viewport.width = 760; }, value => { value.titlebar.box = null; }]) { const invalid = structuredClone(view); mutate(invalid); assert.throws(() => assertWideLayout(invalid)); }
 });
-test('native log validation never accepts userusage, mismatched build, gaps, leaked paths or incomplete stop', () => {
-  const hash = '1'.repeat(64), build = `native-${hash}`, sessionId = 'owned-session';
-  const records = [{ kind: 'native-session', source: 'automated-test', runtime: { exeSha256: hash }, build, sessionId }, { kind: 'boundary', boundary: 'start', source: 'automated-test', build, sessionId, sequence: 1 }, { kind: 'boundary', boundary: 'stop', source: 'automated-test', build, sessionId, sequence: 2 }];
-  assert.equal(assertUsageRecords(records, hash, [repo, 'private draft']).stopped, true);
-  for (const mutate of [value => { value[0].source = 'userusage'; }, value => { value[1].sequence = 5; }, value => { value[2].boundary = 'pause'; }, value => { value[1].path = repo; }, value => { value[1].draft = 'private draft'; }, value => { value[0].runtime.exeSha256 = '2'.repeat(64); }]) { const invalid = structuredClone(records); mutate(invalid); assert.throws(() => assertUsageRecords(invalid, hash, [repo, 'private draft'])); }
-});
 test('group and exact path assertions use independent Git facts, not fixed old suite counts', () => {
   const { view, facts } = local(); assertGroups(view, facts);
   const empty = { local: { visible: true, groups: ['staged', 'unstaged', 'untracked'].map(id => ({ id, count: 0, expanded: 'true' })), files: [] } }; assertGroups(empty, { staged: [], unstaged: [], untracked: [] });
   for (const mutate of [value => { value.local.groups[0].count++; }, value => { value.local.files[0].group = 'unstaged'; }, value => { value.local.files.pop(); }, value => { value.local.visible = false; }, value => { value.local.groups.reverse(); }]) { const invalid = structuredClone(view); mutate(invalid); assert.throws(() => assertGroups(invalid, facts)); }
-});
-test('staging/unstaging must change actual index only, never HEAD refs or file bytes', () => {
-  const before = snapshot(), after = structuredClone(before); after.index.sha256 = 'f'.repeat(64); after.tracked[0].oid = oid('d'); assertIndexOnly(before, after);
-  for (const mutate of [value => { value.index = before.index; }, value => { value.head = oid('f'); }, value => { value.refs.pop(); }, value => { value.tracked[0].working.bytes++; }, value => { value.untracked.pop(); }, value => { value.identity.path = resolve('other-repo'); }]) { const invalid = structuredClone(after); mutate(invalid); assert.throws(() => assertIndexOnly(before, invalid)); }
-});
-test('commit requires exact staged blob, sole path, parent/message, one branch, untouched worktree', () => {
-  const before = snapshot(), after = structuredClone(before), expected = { message: 'Owned index-only commit', path: 'overlap 中文.txt', stagedOid: oid('b') };
-  after.head = oid('d'); after.refs = after.refs.map(ref => ref.replace(`refs/heads/main ${before.head}`, `refs/heads/main ${after.head}`)).sort();
-  const actual = { parent: before.head, message: expected.message, paths: [expected.path], blob: expected.stagedOid };
-  assertCommitOnly(before, after, actual, expected);
-  for (const mutate of [value => { value.parent = oid('c'); }, value => { value.paths.push('keep.txt'); }, value => { value.message = 'wrong'; }, value => { value.blob = oid('c'); }]) { const invalid = structuredClone(actual); mutate(invalid); assert.throws(() => assertCommitOnly(before, after, invalid, expected)); }
-  for (const mutate of [value => { value.untracked.pop(); }, value => { value.tracked[0].working.sha256 = '0'.repeat(64); }, value => { value.refs[1] = `refs/tags/untouched ${oid('f')} commit`; }]) { const invalid = structuredClone(after); mutate(invalid); assert.throws(() => assertCommitOnly(before, invalid, actual, expected)); }
 });
 test('blocked/unexecuted/empty coverage cannot become passed', () => {
   assert.equal(resultStatus([{ status: 'passed' }]), 'passed');
@@ -89,8 +66,9 @@ test('blocked/unexecuted/empty coverage cannot become passed', () => {
   assert.equal(resultStatus([{ status: 'blocked' }, { status: 'failed' }]), 'failed');
   for (const results of [[], [{ status: 'running' }], [{}]]) assert.equal(resultStatus(results), 'failed');
 });
-test('coverage requires every static label exactly once, retaining missing, failures, blocks and assistance', () => {
-  assert.deepEqual(requiredLabels('full'), [...FULL_REQUIRED_SCENARIOS]); assert.equal(new Set(FULL_REQUIRED_SCENARIOS).size, FULL_REQUIRED_SCENARIOS.length);
+test('coverage requires smoke 12/actions 15/full 20 static scenarios exactly once, retaining missing, failures, blocks and assistance', () => {
+  for (const [suite, count] of [['smoke', 12], ['actions', 15], ['full', 20]]) assert.equal(requiredLabels(suite).length, count);
+  assert.deepEqual(requiredLabels('full'), [...FULL_REQUIRED_SCENARIOS]); assert.equal(new Set(FULL_REQUIRED_SCENARIOS).size, 20);
   const complete = requiredLabels('smoke').map(label => ({ label, status: 'passed' }));
   assert.deepEqual(coverageFor('smoke', complete), { required: requiredLabels('smoke'), missing: [], blocked: [], failed: [], duplicates: [] });
   assert.equal(coverageFor('smoke', complete.slice(1)).missing.length, 1);

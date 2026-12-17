@@ -15,6 +15,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 struct Fixture {
     _directory: TempDir,
     root: PathBuf,
@@ -33,7 +35,7 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("qgitgraph-clean-preview-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let root = directory.path().join("worktree 中文 空格");
         let home = directory.path().join("isolated home");

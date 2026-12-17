@@ -69,6 +69,29 @@ describe('Vue history controller', () => {
     controller.stopReview(); expect(controller.state.review.active).toBe(false); expect(controller.markReviewed('good')).toBe(false); controller.dispose(); await store.flush();
   });
 
+  it('history parity: a successful patch cannot mark a restored full-side view that failed to load', async () => {
+    vi.useFakeTimers(); const store = new StateStore(async () => {}, vi.fn());
+    const source = host({ fileContent: vi.fn().mockResolvedValueOnce(diffResult({ newContent: 'body' })).mockRejectedValueOnce(new Error('Unreadable side')) });
+    const controller = createHistoryController(source, { store }); controller.setRepository(repo(), 1);
+    await controller.select(b); await controller.openFile(file()); await controller.diff.setMode('new');
+    controller.activateGraph(); controller.startReview(); await controller.openFile(file());
+    expect(controller.diff.state.sides.new.status).toBe('ready'); controller.markReviewed(file().path, false);
+    controller.setRepository(repo('other'), 2); controller.setRepository(repo(), 3); await controller.select(b); await controller.openFile(file());
+    expect(controller.diff.state.sides.new.status).toBe('error'); expect.soft(controller.state.review.reviewed.size).toBe(0);
+    expect(controller.markReviewed(file().path)).toBe(false);
+    vi.mocked(source.fileContent!).mockResolvedValueOnce(diffResult({ newContent: 'body' })); await controller.diff.ensureContent('new');
+    expect(controller.state.review.reviewed.has(file().path)).toBe(true); controller.dispose(); await store.flush();
+  });
+
+  it('history parity: scroll updates do not serialize or store a reading on each tick', async () => {
+    const source = host(), controller = createHistoryController(source); controller.setRepository(repo(), 1); await controller.select(b); await controller.openFile(file());
+    const clone = vi.spyOn(globalThis, 'structuredClone'), stringify = vi.spyOn(JSON, 'stringify');
+    for (let i = 0; i < 20; i++) { controller.updateReading({ filesScrollTop: i }); controller.diff.updateReading({ scrollTop: i }); }
+    const counts = [clone.mock.calls.length, stringify.mock.calls.length]; clone.mockRestore(); stringify.mockRestore();
+    expect(counts).toEqual([0, 0]); controller.activateGraph(); await controller.openFile(file());
+    expect(controller.diff.state.reading.scrollTop).toBe(19); expect(controller.state.filesScrollTop).toBe(19); controller.dispose();
+  });
+
   it('keeps review identity separate when merge parent or comparison base changes', async () => {
     vi.useFakeTimers(); const store = new StateStore(async () => {}, vi.fn()), source = host();
     const controller = createHistoryController(source, { store }); controller.setRepository(repo(), 1); await controller.select(b); controller.startReview(); await controller.openFile(file());

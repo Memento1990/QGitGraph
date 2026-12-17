@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { mkdir, readFile, readdir, realpath, rename, lstat, writeFile } from 'node:fs/promises';
+import { assertFixtureDirectory } from './lib/sandbox.mjs';
+import { mkdir, readFile, realpath, rename, lstat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { PROJECT, assertSameSnapshot, createRun, errorInfo, fingerprint, git, gitExecutable, inside, isMain, json, parseArgs, powershell, readJson, required, samePath, sha256, until } from './lib/run.mjs';
+import { PROJECT, assertSameSnapshot, createRun, errorInfo, fingerprint, git, gitExecutable, inside, isMain, json, parseArgs, powershell, readJson, required, samePath, until } from './lib/run.mjs';
 import { archiveDesktop, BlockedError, monitorOwnedProcesses, OwnedProcesses, startDesktop } from './lib/desktop.mjs';
 import { repositorySnapshot } from './lib/fixtures.mjs';
 
@@ -13,9 +14,9 @@ export const SUITES = Object.freeze(['smoke', 'actions', 'full']);
 // negative scenarios. Narrow diagnostics never remove labels from this list.
 export const PENDING_FULL_SCENARIOS = Object.freeze([]);
 export const REQUIRED_LABELS = Object.freeze({
-  smoke: Object.freeze(['actual-native-startup-and-profile-gate', 'vue-native-boot-isolated-profile', 'native-usage-explicit-automated-source', 'repository-open-dialog-real-path-and-read-only', 'trust-dialog-explicit-repository-confirmation', 'history-commit-parent-diff-old-new-unified-split', 'local-staged-unstaged-path-identity-and-draft', 'directory-four-root-current-repository-navigation', 'settings-deep-global-repository-language-theme-state', 'sidebar-real-separator-keyboard-and-collapse', 'native-titlebar-actual-maximize-restore-minimize', 'native-profile-reopen-restores-settings-trust-sidebar', 'native-titlebar-close-actual-window-exit']),
-  actions: Object.freeze(['stage-unstage-exact-file-and-group-review-cancel', 'commit-expected-index-only-not-unstaged-or-untracked', 'sync-real-local-bare-pull-merge-push']),
-  full: Object.freeze(['binary-diff-explicit-no-text', 'repository-open-error-explicit-and-cancel-no-write', 'in-flight-diff-cancel-observed-not-inferred', 'native-review-only-successfully-loaded-files', 'native-sync-conflict-no-push', 'native-sync-push-error-no-false-success', 'native-sync-inflight-cancel-no-push', 'native-diff-read-error-and-retry', 'native-working-stale-expected-index-rejection', 'native-gitlink-snapshot-rejection', ...PENDING_FULL_SCENARIOS]),
+  smoke: Object.freeze(['actual-native-startup-and-profile-gate', 'vue-native-boot-isolated-profile', 'repository-open-dialog-real-path-and-read-only', 'trust-dialog-explicit-repository-confirmation', 'history-commit-parent-diff-old-new-unified-split', 'worktree-inspect-index-and-working-diff', 'directory-four-root-current-repository-navigation', 'settings-deep-global-repository-language-theme-state', 'sidebar-real-separator-keyboard-and-collapse', 'native-titlebar-actual-maximize-restore-minimize', 'native-profile-reopen-restores-settings-trust-sidebar', 'native-titlebar-close-actual-window-exit']),
+  actions: Object.freeze(['graph-parent-child-shortcuts', 'graph-head-and-stash-navigation', 'graph-restore-history-diff']),
+  full: Object.freeze(['binary-diff-explicit-no-text', 'repository-open-error-explicit-and-cancel-no-write', 'in-flight-diff-cancel-observed-not-inferred', 'native-review-only-successfully-loaded-files', 'native-diff-read-error-and-retry', ...PENDING_FULL_SCENARIOS]),
 });
 export const FULL_REQUIRED_SCENARIOS = Object.freeze([...REQUIRED_LABELS.smoke, ...REQUIRED_LABELS.actions, ...REQUIRED_LABELS.full]);
 export function requiredLabels(suite) { assert(SUITES.includes(suite)); return [...REQUIRED_LABELS.smoke, ...(suite !== 'smoke' ? REQUIRED_LABELS.actions : []), ...(suite === 'full' ? REQUIRED_LABELS.full : [])]; }
@@ -29,12 +30,12 @@ export function coverageFor(suite, results, { assisted = false } = {}) {
   const duplicates = [...grouped].filter(([, values]) => values.length !== 1).map(([label]) => label);
   return { required, missing, blocked, failed, duplicates };
 }
-export const SCOPE = 'Actual supplied Windows Vue binary only, never a browser/demo/prototype. No repository argument is accepted. Only new run-owned fixtures, profile, HOME, WebView2 and local bare remotes. Harness Git writes finish before sealing except three explicitly ledgered fault cases in one dedicated run-owned repository: a literal-path update-index --cacheinfo replacement with pre-created blob OIDs and unchanged path/XY status, a temporarily quarantined loose blob with SHA/identity-checked non-overwriting restoration, and its pre-created dirty gitlink. All other post-seal Git is read-only. Product writes require real WebDriver controls and explicit native UI trust. Scripts observe DOM/native windows only: no private App, business IPC, renderer mutation or synthetic events. OwnedProcesses cleanup uses exact PID plus creation time. Evidence source is automated-test, never userusage. Binary SHA-256, every failed/blocked step, actual PNG/DOM and fixture snapshots are retained locally. No download, install, build, commit/push of the project, or board writes.';
+export const SCOPE = 'Actual Vue desktop only. No repository argument. Only new run-owned fixtures, profile, HOME and WebView2. Read-only browsing with explicit native UI trust; post-seal Git is read-only except one SHA-checked, exclusively restored missing-blob fixture. Cleanup uses exact PID plus creation time. Evidence is automated-test, never manual acceptance. No download, install or publication.';
 export const SELECTORS = Object.freeze({
   open: '.native-titlebar .breadcrumb', openForm: '[role="dialog"] .open-form', openMode: '.open-form select', openPath: '.open-form .path-input input', openDepth: '.open-form input[type="number"]', openSubmit: '.open-form button[type="submit"]',
-  trust: '.repository-commandbar .trust-chip', settings: '.native-titlebar button[aria-label="Open global settings"]', refresh: '.repository-commandbar button[aria-label="Refresh current repository"]', sync: '.repository-commandbar > button.wb-button:not(.branch):not(.primary)',
+  trust: '.repository-commandbar .trust-chip', settings: '.native-titlebar button[aria-label="Open global settings"]', refresh: '.repository-commandbar button[aria-label="Refresh current repository"]',
   history: '.hp-list', inspector: '.ci-panel', parent: '.ci-parent-select select', fileView: '.ci-view select', diff: '.dp-panel', mode: '.dp-toolbar label:first-child select',
-  local: '[data-testid="local-changes-panel"]', message: '.ch-message', commit: '[data-action="commit-staged"]', separator: '.sidebar-separator',
+  local: '[data-testid="local-changes-panel"]', separator: '.sidebar-separator',
   settingsDialog: '[data-settings-dialog]', settingsSave: '[data-settings-dialog] [data-action="save-settings"]', settingsClose: '[data-settings-dialog] [data-action="close-settings"]',
   minimize: '.native-window-buttons button[aria-label="Minimize window"]', maximize: '.native-window-buttons button[aria-label="Maximize or restore window"]', close: '.native-window-buttons .close',
 });
@@ -50,10 +51,10 @@ const visible=e=>!!e&&!e.hidden&&e.getClientRects().length>0&&getComputedStyle(e
 const text=e=>e?.textContent.trim()??null;
 const box=e=>{if(!visible(e))return null;const r=e.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};};
 const control=e=>({label:e.getAttribute('aria-label'),disabled:e.disabled,visible:visible(e),box:box(e)});
-const shell=document.querySelector('.app-shell'),local=document.querySelector('[data-testid="local-changes-panel"]'),message=local?.querySelector('.ch-message'),ci=document.querySelector('.ci-panel'),dp=[...document.querySelectorAll('.dp-panel')].find(visible),dialog=[...document.querySelectorAll('[role="dialog"]')].filter(visible),settings=document.querySelector('[data-settings-dialog]'),sep=document.querySelector('.sidebar-separator');
+const shell=document.querySelector('.app-shell'),local=document.querySelector('[data-testid="local-changes-panel"]'),ci=document.querySelector('.ci-panel'),dp=[...document.querySelectorAll('.dp-panel')].find(visible),dialog=[...document.querySelectorAll('[role="dialog"]')].filter(visible),settings=document.querySelector('[data-settings-dialog]'),sep=document.querySelector('.sidebar-separator');
 return {locale:document.documentElement.lang,theme:document.documentElement.dataset.theme,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollWidth:document.documentElement.scrollWidth},
  shell:shell?{path:shell.dataset.repoPath,head:shell.dataset.repoHead,task:shell.dataset.taskState,sequence:shell.dataset.taskSequence,profile:shell.dataset.configDirectory,mode:shell.dataset.hostMode,generation:shell.dataset.openGeneration}:null,
- errors:[...document.querySelectorAll('.notice-strip.error[role=alert],.ch-error[role=alert],.hp-error[role=alert],.ci-state[role=alert],.dp-state[role=alert],[role=dialog] [role=alert],.usage-error[role=alert]')].filter(visible).map(text),
+ errors:[...document.querySelectorAll('.notice-strip.error[role=alert],.ch-error[role=alert],.hp-error[role=alert],.ci-state[role=alert],.dp-state[role=alert],[role=dialog] [role=alert]')].filter(visible).map(text),
  roots:[...document.querySelectorAll('.repository-tree .root-row')].map(e=>({kind:e.dataset.nodeKind,level:e.getAttribute('aria-level'),expanded:e.getAttribute('aria-expanded'),context:e.querySelector('.root-context')?.title??null,count:text(e.querySelector('.node-count')),box:box(e)})),
  repositories:[...document.querySelectorAll('.repository-row')].map(e=>({path:e.dataset.repositoryPath,current:e.getAttribute('aria-current'),branch:text(e.querySelector('.branch-button span')),branchControl:control(e.querySelector('.branch-button')),box:box(e)})),
  sidebar:box(document.querySelector('.repository-sidebar')),main:box(document.querySelector('.main-workspace')),separator:sep?{box:box(sep),role:sep.getAttribute('role'),value:sep.getAttribute('aria-valuenow'),min:sep.getAttribute('aria-valuemin'),max:sep.getAttribute('aria-valuemax'),focused:document.activeElement===sep}:null,
@@ -61,11 +62,10 @@ return {locale:document.documentElement.lang,theme:document.documentElement.data
  history:{visible:visible(document.querySelector('.hp-list')),busy:document.querySelector('.hp-list')?.getAttribute('aria-busy'),rows:[...document.querySelectorAll('.hp-row')].map(e=>({oid:e.id.replace('history-row-',''),selected:e.getAttribute('aria-selected')==='true'}))},
  inspector:{visible:visible(ci),busy:ci?.getAttribute('aria-busy'),oids:[...ci?.querySelectorAll('.ci-oid')??[]].map(text),parent:ci?.querySelector('.ci-parent-select select')?.value??null,parents:[...ci?.querySelectorAll('.ci-parent-select option')??[]].map(e=>e.value),files:[...ci?.querySelectorAll('.ft-row')??[]].map(e=>({id:e.id,title:e.title,selected:e.getAttribute('aria-selected')})),reviewed:[...ci?.querySelectorAll('.ft-row')??[]].filter(e=>e.querySelector('.ft-reviewed')).map(e=>e.title),footer:text(ci?.querySelector('.ci-footer'))},
  diff:{visible:!!dp,path:text(dp?.querySelector('.dp-identity strong')),target:text(dp?.querySelector('.dp-target')),group:text(dp?.querySelector('.dp-target > span:last-child')),mode:dp?.querySelector('.dp-toolbar label:first-child select')?.value??null,busy:dp?.querySelector('.dp-viewport')?.getAttribute('aria-busy'),code:[...dp?.querySelectorAll('.dp-code')??[]].map(text),state:text(dp?.querySelector('.dp-state')),warning:[...dp?.querySelectorAll('.dp-warning')??[]].map(text),split:dp?.classList.contains('is-split')??false},
- local:{visible:visible(local),busy:local?.getAttribute('aria-busy'),inline:!!local?.closest('.repository-sidebar'),message:message?{value:message.value,start:message.selectionStart,end:message.selectionEnd,direction:message.selectionDirection}:null,commitDisabled:local?.querySelector('[data-action="commit-staged"]')?.disabled,
+ local:{visible:visible(local),busy:local?.getAttribute('aria-busy'),inline:!!local?.closest('.repository-sidebar'),hasWriter:!!local?.querySelector('textarea,.ch-file-action,.ch-group-action,[data-action="commit-staged"]'),
  groups:[...local?.querySelectorAll('.ch-group')??[]].map(e=>({id:e.dataset.group,count:Number(text(e.querySelector('.ch-group-count'))),expanded:e.querySelector('.ch-group-toggle')?.getAttribute('aria-expanded')})),filesBox:box(local?.querySelector('.ch-files')),files:[...local?.querySelectorAll('.ch-file-row')??[]].filter(visible).map(e=>({group:e.dataset.group,path:e.dataset.path,selected:e.classList.contains('ch-file-row--selected')}))},
- dialogs:dialog.map(e=>({title:text(e.querySelector('h2')),text:text(e),paths:[...e.querySelectorAll('.ch-confirm-paths li')].map(text),expected:text(e.querySelector('label code')),confirmDisabled:e.querySelector('[data-action^="confirm-"]')?.disabled})),
+ dialogs:dialog.map(e=>({title:text(e.querySelector('h2')),text:text(e)})),
  settings:{visible:visible(settings),values:Object.fromEntries([...settings?.querySelectorAll('[data-setting]')??[]].map(e=>[e.dataset.setting,e.type==='checkbox'?e.checked:e.value])),sections:[...settings?.querySelectorAll('[data-section]')??[]].map(e=>e.dataset.section),scope:settings?.querySelector('[data-setting-scope]')?.value,saveDisabled:settings?.querySelector('[data-action="save-settings"]')?.disabled,profile:text(settings?.querySelector('[data-config-directory]'))},
- usage:{open:document.querySelector('.usage-recorder')?.open,status:text(document.querySelector('.usage-status')),source:document.querySelector('.usage-source select')?.value,digest:text(document.querySelector('.usage-panel dl'))},
  titlebar:{box:box(document.querySelector('.native-titlebar')),buttons:[...document.querySelectorAll('.native-window-buttons button')].map(control)}};`;
 
 export function parseOptions(argv) {
@@ -76,13 +76,13 @@ export function parseOptions(argv) {
   assert(SUITES.includes(options.suite), '--suite must be smoke, actions or full.');
   if (options.only) {
     assert.equal(options.suite, 'full', '--only diagnostics retain the full suite contract; missing scenarios are not passed.');
-    assert(['sync-negatives', 'faults', 'window', 'reopen'].includes(options.only), '--only must be sync-negatives, faults, window or reopen.');
+    assert(['faults', 'window', 'reopen'].includes(options.only), '--only must be faults, window or reopen.');
   }
   assertLocalOutput(options.output);
   return options;
 }
 export function assertLocalOutput(directory) {
-  assert(inside(join(PROJECT, 'artifacts'), resolve(directory)), 'Raw native evidence/profile/usage must stay in a new ignored artifacts subdirectory.');
+  assert(inside(join(PROJECT, 'artifacts'), resolve(directory)), 'Raw native evidence/profile must stay in a new ignored artifacts subdirectory.');
   return resolve(directory);
 }
 export function assertRootContract(view, profile, previous) {
@@ -118,35 +118,6 @@ export function assertGroups(view, facts) {
     if (group.expanded === 'true') assert.deepEqual(view.local.files.filter(item => item.group === group.id).map(item => item.path).sort(), [...facts[group.id]].sort());
   }
 }
-const workingBytes = snapshot => [...snapshot.tracked.map(({ path, working }) => ({ path, working })), ...snapshot.untracked.map(({ path, working }) => ({ path, working }))].sort((a, b) => a.path.localeCompare(b.path));
-export function assertIndexOnly(before, after) {
-  for (const name of ['identity', 'head', 'headFile', 'refs', 'untracked']) assert.deepEqual(after[name], before[name], `Index-only action changed ${name}.`);
-  assert.deepEqual(workingBytes(after), workingBytes(before), 'Stage/unstage changed real working bytes.');
-  if (!before.index) assert.notDeepEqual(after.index, before.index, 'Real index did not change.');
-  else assert.notEqual(after.index?.sha256, before.index.sha256, 'Real index bytes did not change.');
-}
-export function assertCommitOnly(before, after, actual, expected) {
-  assert.deepEqual(after.identity, before.identity); assert.deepEqual(after.headFile, before.headFile);
-  assert.deepEqual(after.tracked.map(({ working, ...entry }) => entry), before.tracked.map(({ working, ...entry }) => entry), 'Commit must preserve exact index entries.');
-  assert.notEqual(after.head, before.head); assert.equal(actual.parent, before.head);
-  assert.equal(actual.message, expected.message); assert.deepEqual(actual.paths, [expected.path]); assert.equal(actual.blob, expected.stagedOid);
-  assert.deepEqual(workingBytes(after), workingBytes(before)); assert.deepEqual(after.untracked, before.untracked);
-  assert.deepEqual(after.refs, before.refs.map(ref => ref === `refs/heads/main ${before.head} commit` ? `refs/heads/main ${after.head} commit` : ref).sort());
-}
-export function assertUsageRecords(records, binarySha256, privateValues = []) {
-  assert(records.length >= 3, 'A complete native usage log needs a session, start and stop.');
-  assert.equal(records[0].kind, 'native-session'); assert.equal(records[0].runtime.exeSha256, binarySha256);
-  assert.equal(records.at(-1).kind, 'boundary'); assert.equal(records.at(-1).boundary, 'stop', 'An interrupted session is not complete.');
-  let sequence = 0;
-  for (const record of records) {
-    assert.equal(record.source, 'automated-test', 'Assistant automation must never claim userusage.');
-    assert.equal(record.build, `native-${binarySha256}`); assert.equal(record.sessionId, records[0].sessionId);
-    if (record.kind !== 'native-session') assert.equal(record.sequence, ++sequence);
-  }
-  const serialized = JSON.stringify(records);
-  for (const value of privateValues.filter(Boolean)) assert(!serialized.includes(JSON.stringify(value).slice(1, -1)), 'Native usage log leaked fixture path/content/draft.');
-  return { source: 'automated-test', sessionId: records[0].sessionId, build: records[0].build, records: records.length, events: sequence, stopped: true };
-}
 function assertSameObjectEntry(left, right) {
   assert.equal(left.dev, right.dev); assert.equal(left.ino, right.ino); assert.equal(left.size, right.size);
 }
@@ -161,10 +132,11 @@ export async function selectOption(wd, selector, value) {
 }
 
 export async function createVueFixtures(run, check = () => {}, { full = false } = {}) {
+  assertFixtureDirectory(run.output);
   const workspace = join(run.output, 'fixtures'); await mkdir(workspace);
   await json(join(workspace, '.fixture-owner.json'), { runId: run.manifest.runId, source: 'automated-test' });
   const root = join(workspace, 'Vue workspace 中文'); await mkdir(root);
-  const alpha = join(root, 'Alpha 中文'), bravo = join(root, 'Bravo'), moduleSource = join(workspace, 'module-source'), remote = join(workspace, 'sync-origin.git'), sync = join(workspace, 'sync-worktree'), seed = join(workspace, 'sync-seed');
+  const alpha = join(root, 'Alpha 中文'), bravo = join(root, 'Bravo'), moduleSource = join(workspace, 'module-source');
   let sealed = false, clock = 0;
   const setup = (path, args, options) => { check(); assert(!sealed && (samePath(workspace, path) || inside(workspace, path))); return git(run, path, args, options); };
   const text = (path, args) => setup(path, args).stdout.toString('utf8').trim();
@@ -182,45 +154,17 @@ export async function createVueFixtures(run, check = () => {}, { full = false } 
   setup(alpha, ['merge', '--no-ff', '--no-commit', 'feature-parent']); await write(alpha, readPath, newText); await write(alpha, 'binary.bin', Buffer.from([0, 4, 5, 6])); const review = commit(alpha, 'Merge actual two-parent review');
   setup(alpha, ['tag', 'vue-fixture-tag']); await write(alpha, 'stash.txt', 'Real stash content\n'); setup(alpha, ['add', '--', 'stash.txt']); setup(alpha, ['stash', 'push', '-m', 'Owned native Vue stash']);
   await write(alpha, overlap, 'INDEX independently staged bytes\n'); setup(alpha, ['add', '--', overlap]); await write(alpha, overlap, 'WORKTREE independently unstaged bytes\n'); await write(alpha, keep, 'WORKTREE keep bytes\n'); await write(alpha, untracked, 'Only owned deletion target\n');
-  const stagedOid = text(alpha, ['rev-parse', `:${overlap}`]);
+  const stashOid = text(alpha, ['rev-parse', 'refs/stash']);
   await init(bravo); await write(bravo, 'clean.txt', 'Independent clean repository\n'); const bravoHead = commit(bravo, 'Bravo initial');
-  await init(seed); await write(seed, 'base.txt', 'Sync base\n'); commit(seed, 'Sync base'); await mkdir(remote); setup(remote, ['init', '--bare', '-b', 'main', `--template=${run.manifest.git.templateDirectory}`]); configure(remote); setup(seed, ['remote', 'add', 'origin', remote]); setup(seed, ['-c', 'protocol.file.allow=always', 'push', '--set-upstream', 'origin', 'main']);
-  setup(workspace, ['-c', 'protocol.file.allow=always', 'clone', '--no-hardlinks', '--', remote, sync]); configure(sync); await write(sync, 'local.txt', 'Local outgoing change\n'); const syncLocal = commit(sync, 'Sync local outgoing');
-  await write(seed, 'incoming.txt', 'Remote incoming change\n'); const syncIncoming = commit(seed, 'Sync remote incoming'); setup(seed, ['-c', 'protocol.file.allow=always', 'push', 'origin', 'main']);
-  const repositories = { alpha, bravo, moduleSource, module: join(alpha, 'module'), remote, sync, seed };
-  const syncNegatives = {};
+  const repositories = { alpha, bravo, moduleSource, module: join(alpha, 'module') };
+  let readFault;
   if (full) {
-    for (const kind of ['conflict', 'push-error', 'cancel']) {
-      const prefix = kind === 'conflict' ? 'conflict' : kind === 'cancel' ? 'cancel' : 'pushError', negativeSeed = join(workspace, `${prefix}-seed`), negativeRemote = join(workspace, `${prefix}-origin.git`), worktree = join(workspace, `${prefix}-worktree`);
-      await init(negativeSeed); await write(negativeSeed, 'shared.txt', 'Common base\n'); commit(negativeSeed, `${kind} common base`);
-      await mkdir(negativeRemote); setup(negativeRemote, ['init', '--bare', '-b', 'main', `--template=${run.manifest.git.templateDirectory}`]); configure(negativeRemote); setup(negativeSeed, ['remote', 'add', 'origin', negativeRemote]); setup(negativeSeed, ['-c', 'protocol.file.allow=always', 'push', '--set-upstream', 'origin', 'main']);
-      setup(workspace, ['-c', 'protocol.file.allow=always', 'clone', '--no-hardlinks', '--', negativeRemote, worktree]); configure(worktree);
-      await write(worktree, kind === 'conflict' ? 'shared.txt' : 'outgoing.txt', 'Local side of negative sync\n'); const localHead = commit(worktree, `${kind} outgoing`);
-      await write(negativeSeed, kind === 'conflict' ? 'shared.txt' : 'incoming.txt', 'Remote side of negative sync\n'); const incomingHead = commit(negativeSeed, `${kind} incoming`); setup(negativeSeed, ['-c', 'protocol.file.allow=always', 'push', 'origin', 'main']);
-      if (kind === 'push-error') setup(worktree, ['remote', 'set-url', '--push', 'origin', join(workspace, 'missing-push-destination.git')]);
-      if (kind === 'cancel') {
-        // The only executable fixture hook is a bounded local wait. Its sole
-        // purpose is exposing a real in-flight pull cancellation window; it has
-        // no network access or repository writes. Never install hooks outside
-        // this new owned fixture, and never claim rollback after cancellation.
-        const hooks = join(workspace, 'cancel-only-hooks'); await mkdir(hooks);
-        await writeFile(join(hooks, 'pre-merge-commit'), '#!/bin/sh\nsleep 12\nexit 0\n', { flag: 'wx' });
-        setup(worktree, ['config', '--local', 'core.hooksPath', hooks]);
-      }
-      repositories[`${prefix}Seed`] = negativeSeed; repositories[`${prefix}Remote`] = negativeRemote; repositories[`${prefix}Worktree`] = worktree;
-      syncNegatives[kind] = { prefix, worktree, remote: negativeRemote, seed: negativeSeed, localHead, incomingHead };
-    }
-    const fault = join(workspace, 'fault-read-stale-gitlink'); await init(fault);
-    await write(fault, 'fault.txt', 'Original dedicated read-error blob\n'); await write(fault, 'index-only.txt', 'HEAD dedicated stale index\n'); commit(fault, 'Fault baseline');
-    setup(fault, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--', moduleSource, 'fault-module']); configure(join(fault, 'fault-module'));
+    const fault = join(workspace, 'fault-read'); await init(fault);
+    await write(fault, 'fault.txt', 'Original dedicated read-error blob'); commit(fault, 'Fault baseline');
     await write(fault, 'fault.txt', 'Dedicated missing-object diff target\n'); const faultReview = commit(fault, 'Dedicated fault review');
-    const faultOid = text(fault, ['rev-parse', 'HEAD:fault.txt']), staleIndex = 'index-only.txt';
-    await write(fault, staleIndex, 'INDEX controlled stale index A\n'); setup(fault, ['add', '--', staleIndex]);
-    const staleOidBefore = text(fault, ['rev-parse', `:${staleIndex}`]);
-    await write(fault, staleIndex, 'INDEX controlled stale index B\n'); const staleOidAfter = text(fault, ['hash-object', '-w', '--', staleIndex]);
-    await write(fault, staleIndex, 'WORKTREE controlled stale index\n'); await write(join(fault, 'fault-module'), 'module.txt', 'Dirty dedicated gitlink child\n');
-    repositories.fault = fault; repositories.faultModule = join(fault, 'fault-module');
-    syncNegatives.fault = { path: fault, review: faultReview, oid: faultOid, looseObject: join(fault, '.git/objects', faultOid.slice(0, 2), faultOid.slice(2)), stalePath: staleIndex, staleOidBefore, staleOidAfter };
+    const faultOid = text(fault, ['rev-parse', 'HEAD:fault.txt']);
+    repositories.fault = fault;
+    readFault = { path: fault, review: faultReview, oid: faultOid, looseObject: join(fault, '.git/objects', faultOid.slice(0, 2), faultOid.slice(2)) };
   }
   sealed = true; run.vueRepositories = Object.values(repositories); run.vueFixtureRoot = workspace;
   const snapshots = {};
@@ -229,7 +173,7 @@ export async function createVueFixtures(run, check = () => {}, { full = false } 
     for (const identity of [snapshot.identity.path, snapshot.identity.gitDir, await realpath(resolve(path, readOwned(run, path, ['rev-parse', '--git-common-dir']).toString('utf8').trim()))]) assert(inside(workspace, identity), 'Fixture Git identity escaped this new run.');
     snapshots[name] = snapshot;
   }
-  const fixture = { schemaVersion: 1, source: 'automated-test', runId: run.manifest.runId, workspace, root: await realpath(root), repositories, review, parent1, parent2, bravoHead, readPath, oldText, newText, overlap, keep, untracked, stagedOid, syncLocal, syncIncoming, syncNegatives, snapshots };
+  const fixture = { schemaVersion: 1, source: 'automated-test', runId: run.manifest.runId, workspace, root: await realpath(root), repositories, review, parent1, parent2, bravoHead, readPath, oldText, newText, overlap, keep, untracked, stashOid, readFault, snapshots };
   await json(join(run.output, 'vue-fixtures.json'), fixture); return fixture;
 }
 function readOwned(run, path, args) {
@@ -267,14 +211,14 @@ ConvertTo-Json -InputObject @($items) -Depth 10 -Compress
 
 export async function main(argv = process.argv.slice(2)) {
   const options = parseOptions(argv);
-  if (options.help) { console.log('node scripts/test-vue-desktop.mjs --binary <supplied-vue.exe> --driver <verified-msedgedriver.exe> --output <new-artifacts-run> [--suite smoke|actions|full] [--git <exe>] [--tauri-driver <exe>] [--only sync-negatives|faults|window|reopen]\nReal native Windows WebDriver, fresh fixtures/profile only; no real repository argument. smoke: boot/open/trust/history/Diff/local/navigation/settings/language/theme/sidebar/window/reopen. actions adds index-only stage/unstage/commit and local bare sync. full adds binary, error and cancellation negatives. Exit 0 passed, 1 failed, 2 blocked; automated-test evidence is never userusage. No download/install/build/board writes.'); return; }
+  if (options.help) { console.log('node scripts/test-vue-desktop.mjs --binary <supplied-vue.exe> --driver <verified-msedgedriver.exe> --output <new-artifacts-run> [--suite smoke|actions|full] [--git <exe>] [--tauri-driver <exe>] [--only faults|window|reopen]\nReal native Windows WebDriver, fresh fixtures/profile only; no real repository argument. smoke: boot/open/trust/history/Diff/local/navigation/settings/language/theme/sidebar/window/reopen. actions adds graph navigation, stash and repository reading restoration. full adds binary, error and cancellation negatives. Exit 0 passed, 1 failed, 2 blocked; automated-test evidence is never manual acceptance. No download/install/build.'); return; }
   const run = await createRun(resolve(options.output), 'vue-desktop'), owned = new OwnedProcesses(run), controller = new AbortController();
   const deadline = Date.now() + RUN_BUDGET_MS, mutations = [], transitions = [], cleanupErrors = [];
   let wd, monitor, fixture, accepted, failure, lastSequence;
   const timer = setTimeout(() => controller.abort(new BlockedError('Vue desktop ten-minute work budget expired; remaining scenarios are not passed.')), RUN_BUDGET_MS); timer.unref();
   const interrupt = () => controller.abort(new Error('Interrupted; partial evidence is retained.'));
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
-  run.manifest.vue = { suite: options.suite, ...(options.only ? { scenarioFilter: options.only } : {}), source: 'automated-test', scope: SCOPE, workBudgetMs: RUN_BUDGET_MS, mutations, transitions, limitations: ['Integration evidence only unless caller independently identifies this binary as final.', 'No actual userusage; no completion/board assessment is made.', 'No external URL/network remote/native file picker/editor/terminal is exercised.'] };
+  run.manifest.vue = { suite: options.suite, ...(options.only ? { scenarioFilter: options.only } : {}), source: 'automated-test', scope: SCOPE, workBudgetMs: RUN_BUDGET_MS, mutations, transitions, limitations: ['Integration evidence only unless caller independently identifies this binary as final.', 'No manual acceptance assessment is made.', 'No external URL/network remote/native file picker/editor/terminal is exercised.'] };
   function check() { controller.signal.throwIfAborted(); monitor?.check(); }
   async function observe({ allowErrors = false } = {}) {
     check(); const view = await wd.script(READ_VUE_DOM); lastSequence = assertRootContract(view, run.profileDirectory, lastSequence);
@@ -287,11 +231,10 @@ export async function main(argv = process.argv.slice(2)) {
   async function archive(name, options) { const view = await observe(options); await json(join(run.output, `evidence/${name}-observed.json`), view); const evidence = await archiveDesktop(run, wd, name); assert.deepEqual(evidence.errors, [], 'Actual evidence must be complete.'); return view; }
   async function step(label, work, { allowBlocked = false, continueOnFailure = false } = {}) {
     if (options.only) {
-      const allowed = ['actual-native-startup-and-profile-gate', 'vue-native-boot-isolated-profile', 'native-usage-explicit-automated-source'];
+      const allowed = ['actual-native-startup-and-profile-gate', 'vue-native-boot-isolated-profile'];
       if (options.only === 'window') allowed.push('native-titlebar-actual-maximize-restore-minimize');
       if (options.only === 'reopen') allowed.push('repository-open-dialog-real-path-and-read-only', 'trust-dialog-explicit-repository-confirmation', 'directory-four-root-current-repository-navigation', 'settings-deep-global-repository-language-theme-state', 'sidebar-real-separator-keyboard-and-collapse', 'native-profile-reopen-restores-settings-trust-sidebar', 'native-titlebar-close-actual-window-exit');
-      if (options.only === 'sync-negatives') allowed.push('native-sync-conflict-no-push', 'native-sync-push-error-no-false-success', 'native-sync-inflight-cancel-no-push');
-      if (options.only === 'faults') allowed.push('native-diff-read-error-and-retry', 'native-working-stale-expected-index-rejection', 'native-gitlink-snapshot-rejection');
+      if (options.only === 'faults') allowed.push('native-diff-read-error-and-retry');
       if (!allowed.includes(label)) return;
     }
     const result = { label, source: 'automated-test', status: 'running', startedAt: new Date().toISOString() }; run.manifest.results.push(result); await run.save();
@@ -354,29 +297,7 @@ export async function main(argv = process.argv.slice(2)) {
     try { await wd.call('POST', `${wd.prefix}/actions`, { actions: [{ type: 'pointer', id: 'vue-owned-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', duration: 0, origin: 'viewport', x: Math.round(bounds.x), y: Math.round(bounds.y) }, { type: 'pointerDown', button: 0 }, { type: 'pointerMove', duration: 400, origin: 'viewport', x: Math.round(bounds.x + dx), y: Math.round(bounds.y + dy) }, { type: 'pointerUp', button: 0 }] }] }); }
     finally { await wd.call('DELETE', `${wd.prefix}/actions`); }
   }
-  async function faultStageIndex(path) {
-    const target = fixture.syncNegatives.fault;
-    assert(target && samePath(path, target.path));
-    const before = await repositorySnapshot(run, path); assertSameSnapshot(accepted.fault, before, 'Fault injection identity/snapshot must be unchanged.');
-    assert(samePath(before.identity.path, target.path) && inside(run.vueFixtureRoot, before.identity.gitDir));
-    const item = before.tracked.find(item => item.path === target.stalePath); assert(item?.working);
-    const bytes = await fingerprint(join(path, target.stalePath)); assert.equal(bytes.sha256, item.working.sha256);
-    const beforeFacts = gitFacts(run, path); const beforeXY = readOwned(run, path, ['status', '--porcelain=v2', '--untracked-files=all', '-z']).toString('utf8').split('\0').filter(line => line.startsWith('1 ')).map(line => ({ xy: line.split(' ')[1], path: line.split(' ').slice(8).join(' ') }));
-    assert.equal(before.tracked.find(item => item.path === target.stalePath)?.oid, target.staleOidBefore);
-    git(run, path, ['update-index', '--cacheinfo', '100644', target.staleOidAfter, target.stalePath]);
-    const after = await repositorySnapshot(run, path); assertIndexOnly(before, after); accepted.fault = after;
-    const afterXY = readOwned(run, path, ['status', '--porcelain=v2', '--untracked-files=all', '-z']).toString('utf8').split('\0').filter(line => line.startsWith('1 ')).map(line => ({ xy: line.split(' ')[1], path: line.split(' ').slice(8).join(' ') }));
-    assert.deepEqual(afterXY, beforeXY, 'Fault must preserve every path/XY status while changing the actual index blob.'); assert.deepEqual(gitFacts(run, path), beforeFacts);
-    const event = { label: 'harness-fault-stage-literal-index-path', actor: 'harness', source: 'automated-test', at: new Date().toISOString(), path: target.stalePath, preBytesSha256: bytes.sha256, before, after, beforeXY, afterXY, indexBlob: [target.staleOidBefore, target.staleOidAfter] };
-    mutations.push(event); await json(join(run.output, 'accepted-mutations.json'), mutations); return event;
-  }
   async function nativeWindow() { await owned.snapshot(); const windows = JSON.parse(powershell(join(run.output, 'native-window-probe.ps1'), [owned.file, run.manifest.binary.path])); assert(Array.isArray(windows)); (run.manifest.nativeWindows ??= []).push({ at: new Date().toISOString(), windows }); await json(join(run.output, 'native-window-observations.json'), run.manifest.nativeWindows); return windows.filter(window => window.title === 'QGitGraph' && window.class === 'Tauri Window'); }
-  async function mutation(label, action, verify) {
-    const path = fixture.repositories.alpha, previous = await repositorySnapshot(run, path); assertSameSnapshot(accepted.alpha, previous, `before ${label}`); const sequence = (await observe()).shell.sequence;
-    await action(); await wait(`${label}: actual write and refreshed snapshot`, view => view.shell.task === 'idle' && Number(view.shell.sequence) > Number(sequence) && view.local.busy === 'false');
-    const next = await repositorySnapshot(run, path); const facts = gitFacts(run, path); const observed = await verify(previous, next, facts); accepted.alpha = next;
-    const record = { label, source: 'automated-test', at: new Date().toISOString(), before: previous, after: next, facts, observed }; mutations.push(record); await json(join(run.output, 'accepted-mutations.json'), mutations); return record;
-  }
   try {
     // Fingerprint even failed setup, before launching anything or touching fixtures.
     run.manifest.binary = await fingerprint(options.binary); await run.save();
@@ -388,9 +309,8 @@ export async function main(argv = process.argv.slice(2)) {
       const originalCall = wd.call.bind(wd); wd.call = (method, path, body, timeout = 20_000) => { check(); return originalCall(method, path, body, Math.max(1, Math.min(timeout, 45_000, deadline - Date.now()))); };
       return { sessionId: wd.sessionId, nativeProfile: run.manifest.profileVerified, binarySha256: run.manifest.binary.sha256 };
     });
-    await step('vue-native-boot-isolated-profile', async () => { const view = await observe(); assert.equal(view.shell.path, ''); assert.equal(view.shell.task, 'idle'); assert.equal(view.locale, 'en'); assert(view.titlebar.box && view.titlebar.buttons.length === 3); const saved = await readJson(join(run.profileDirectory, 'state.json')); assert.deepEqual(saved.trusted, []); assert.equal(saved.lastRepo, null); await wd.call('POST', `${wd.prefix}/window/rect`, { width: 1455, height: 950 }); const resized = await wait('actual native wide layout settles', view => view.viewport.width >= 1200 && !!view.sidebar && !!view.main); assertWideLayout(resized); return archive('01-boot'); });
-    await step('native-usage-explicit-automated-source', async () => { await wd.click('.usage-recorder > summary'); await selectOption(wd, '.usage-source select', 'automated-test'); await wd.click('.usage-consent input'); await wd.clickText('.usage-actions button', 'Start'); const view = await wait('native automated-test recording', view => view.usage.status?.startsWith('Recording') && view.usage.source === 'automated-test'); assert(view.usage.digest.includes(run.manifest.binary.sha256), 'Native recorder must bind the actual executable SHA-256.'); await wd.click('.usage-close'); return { source: view.usage.source, exeSha256: run.manifest.binary.sha256 }; });
-    await step('repository-open-dialog-real-path-and-read-only', async () => { const view = await open(fixture.repositories.alpha); assert.equal(view.shell.head, fixture.review); assert.equal(view.trust.trusted, false); assertFourRoots(view, fixture.repositories.alpha); await localTab(); assertGroups(await observe(), gitFacts(run, fixture.repositories.alpha)); assert.equal((await observe()).local.commitDisabled, true); return archive('02-open-read-only'); });
+    await step('vue-native-boot-isolated-profile', async () => { const view = await observe(); assert.equal(view.shell.path, ''); assert.equal(view.shell.task, 'idle'); assert.equal(view.locale, 'en'); assert(view.titlebar.box && view.titlebar.buttons.length === 3); assert.equal(await wd.script('return !!document.querySelector(".usage-recorder") || [...document.querySelectorAll("body *")].some(e=>/^(?:Usage log|使用日志)$/.test(e.textContent.trim()));'), false, 'Retired recorder and usage-log entry nodes must not exist, even hidden.'); const saved = await readJson(join(run.profileDirectory, 'state.json')); assert.deepEqual(saved.trusted, []); assert.equal(saved.lastRepo, null); await wd.call('POST', `${wd.prefix}/window/rect`, { width: 1455, height: 950 }); const resized = await wait('actual native wide layout settles', view => view.viewport.width >= 1200 && !!view.sidebar && !!view.main); assertWideLayout(resized); return archive('01-boot'); });
+    await step('repository-open-dialog-real-path-and-read-only', async () => { const view = await open(fixture.repositories.alpha); assert.equal(view.shell.head, fixture.review); assert.equal(view.trust.trusted, false); assertFourRoots(view, fixture.repositories.alpha); await localTab(); assert.equal((await observe()).local.hasWriter, false); return archive('02-open-read-only'); });
     await step('trust-dialog-explicit-repository-confirmation', () => trust(fixture.repositories.alpha));
     await step('history-commit-parent-diff-old-new-unified-split', async () => {
       await selectCommit(fixture.review); let view = await observe(); assert.deepEqual(view.inspector.parents, [fixture.parent1, fixture.parent2]);
@@ -398,8 +318,9 @@ export async function main(argv = process.argv.slice(2)) {
       await selectOption(wd, SELECTORS.parent, fixture.parent1); await wait('first parent selected', view => view.inspector.parent === fixture.parent1 && view.inspector.busy === 'false');
       await openFile(fixture.readPath); await mode('old', fixture.oldText.split('\n')[0]); await archive('03-diff-old'); await mode('new', fixture.newText.split('\n')[0]); await archive('04-diff-new'); await mode('unified', fixture.newText.split('\n')[0]); await archive('05-diff-unified'); view = await mode('split', fixture.newText.split('\n')[0]); assert(view.diff.split); return archive('06-diff-split');
     });
-    await step('local-staged-unstaged-path-identity-and-draft', async () => {
-      await localTab(); assertGroups(await observe(), gitFacts(run, fixture.repositories.alpha)); const observations = [];
+    await step('worktree-inspect-index-and-working-diff', async () => {
+      await historyTab(); await wd.click('.hp-working'); await wait('working node opens changes', view => view.local.visible);
+      assertGroups(await observe(), gitFacts(run, fixture.repositories.alpha)); const observations = [];
       for (const [group, expected, absent] of [['staged', 'INDEX independently staged bytes', 'WORKTREE independently unstaged bytes'], ['unstaged', 'WORKTREE independently unstaged bytes', 'HEAD original bytes']]) {
         await wd.click(`${localFile(group, fixture.overlap)} .ch-file-open`);
         const view = await wait('local real group/path diff', view => view.diff.path === fixture.overlap && view.diff.busy === 'false' && view.diff.code.length > 0 && view.diff.group === group);
@@ -412,7 +333,8 @@ export async function main(argv = process.argv.slice(2)) {
           run.manifest.vue.limitations.push('Assisted local-list resize was used; default local preview layout is not passed by this run.');
         }
       }
-      await wd.fill(SELECTORS.message, 'Owned Vue draft 中文'); await wd.click('.repository-sidebar .repository-row.current-repository .repository-name'); await wd.click('.repository-sidebar .repository-row.current-repository .repository-name'); const view = await wait('repository-specific draft survives panel toggle', view => view.local.visible && view.local.message?.value === 'Owned Vue draft 中文'); return { observations, draft: view.local.message, evidence: await archive('07-local-group-path') };
+      const view = await observe(); assert.equal(view.local.hasWriter, false); assertSameSnapshot(accepted.alpha, await repositorySnapshot(run, fixture.repositories.alpha));
+      return { observations, evidence: await archive('07-local-group-path') };
     });
     await step('directory-four-root-current-repository-navigation', async () => { await open(fixture.root, 'directory', 1); let view = await observe(); assertFourRoots(view, fixture.repositories.alpha); assert(view.repositories.some(item => samePath(item.path, fixture.repositories.bravo))); await wd.click(`.repository-row[data-repository-path=${css(fixture.repositories.bravo)}] .repository-name`); view = await wait('Bravo actual activation', view => samePath(view.shell.path, fixture.repositories.bravo) && view.shell.head === fixture.bravoHead && view.shell.task === 'idle'); assertFourRoots(view, fixture.repositories.bravo); await wd.click(`.repository-row[data-repository-path=${css(fixture.repositories.alpha)}] .repository-name`); view = await wait('Alpha actual reactivation', view => samePath(view.shell.path, fixture.repositories.alpha) && view.shell.task === 'idle'); assertFourRoots(view, fixture.repositories.alpha); assert(view.repositories.find(item => item.current === 'true').branchControl.visible); return archive('08-four-root-navigation'); });
     await step('settings-deep-global-repository-language-theme-state', async () => {
@@ -428,17 +350,35 @@ export async function main(argv = process.argv.slice(2)) {
     });
     await step('sidebar-real-separator-keyboard-and-collapse', async () => { const before = await observe(); await wd.click(SELECTORS.separator); await wd.keys([KEY.right, KEY.right, KEY.right]); const resized = await wait('real sidebar width changed', view => Math.abs(view.sidebar.width - before.sidebar.width) > 2); await wd.click('.native-titlebar button[aria-label="Collapse repository navigation"]'); await wait('sidebar actually collapsed', view => !view.sidebar); await wd.click('.native-titlebar button[aria-label="Expand repository navigation"]'); const after = await wait('sidebar actually reopened', view => !!view.sidebar); assert(Math.abs(after.sidebar.width - resized.sidebar.width) <= 3); return { before: before.sidebar, resized: resized.sidebar, after: after.sidebar, evidence: await archive('11-sidebar-reopen') }; }, { continueOnFailure: true });
     if (options.suite !== 'smoke') {
-      await step('stage-unstage-exact-file-and-group-review-cancel', async () => {
-        await localTab(); await mutation('stage-keep-only', () => wd.click(`${localFile('unstaged', fixture.keep)} [data-action="stage-file"]`), (before, after, facts) => { assertIndexOnly(before, after); assert.deepEqual(facts.staged, [fixture.keep, fixture.overlap].sort()); return facts; });
-        await mutation('unstage-keep-only', () => wd.click(`${localFile('staged', fixture.keep)} [data-action="unstage-file"]`), (before, after, facts) => { assertIndexOnly(before, after); assert.deepEqual(facts.staged, [fixture.overlap]); return facts; });
-        const previous = await repositorySnapshot(run, fixture.repositories.alpha); await wd.click('.ch-group[data-group="unstaged"] [data-action="stage-listed"]'); const review = await wait('literal group path review', view => view.dialogs.some(dialog => dialog.paths.length > 0)); assert.deepEqual(review.dialogs[0].paths.sort(), gitFacts(run, fixture.repositories.alpha).unstaged); await wd.clickText('.ch-confirm footer button', 'Cancel'); await wait('group review cancelled', view => !view.dialogs.length); assertSameSnapshot(previous, await repositorySnapshot(run, fixture.repositories.alpha)); return archive('12-index-writes');
+      const selected = (view, oid) => view.shell.task === 'idle' && view.history.rows.some(row => row.oid === oid && row.selected) && view.inspector.busy === 'false';
+      await step('graph-parent-child-shortcuts', async () => {
+        await selectCommit(fixture.review);
+        if (!await wd.script('return document.activeElement === document.querySelector(".hp-list")')) {
+          // 点击图道而非可能覆盖行中心的引用按钮，等待详情稳定再切回。
+          await wd.click(commitRow(fixture.parent1) + ' .hp-graph');
+          await wait('first parent before refocus', view => selected(view, fixture.parent1) && view.inspector.oids.includes(fixture.parent1));
+          await wd.click(commitRow(fixture.review) + ' .hp-graph');
+          await wait('merge focused', view => selected(view, fixture.review) && view.inspector.oids.includes(fixture.review));
+        }
+        assert(await wd.script('return document.activeElement === document.querySelector(".hp-list")'), 'Commit list must own keyboard focus.');
+        await wd.chord(String.fromCharCode(0xe009), KEY.down);
+        await wait('first parent', view => selected(view, fixture.parent1));
+        await wd.chord(String.fromCharCode(0xe009), String.fromCharCode(0xe013));
+        await wait('merge child', view => selected(view, fixture.review)); return archive('12-topology');
       });
-      await step('commit-expected-index-only-not-unstaged-or-untracked', async () => { await localTab(); const message = 'Owned Vue exact index commit'; await wd.fill(SELECTORS.message, message); return mutation('commit-index-only', () => wd.click(SELECTORS.commit), (before, after, facts) => { const path = fixture.repositories.alpha, string = args => readOwned(run, path, args).toString('utf8').trim(); const actual = { parent: string(['show', '-s', '--format=%P', 'HEAD']), message: string(['show', '-s', '--format=%B', 'HEAD']), paths: readOwned(run, path, ['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', 'HEAD']).toString('utf8').split('\0').filter(Boolean), blob: string(['rev-parse', `HEAD:${fixture.overlap}`]) }; assertCommitOnly(before, after, actual, { path: fixture.overlap, stagedOid: fixture.stagedOid, message }); assert.deepEqual(facts.staged, []); assert(facts.unstaged.includes(fixture.overlap)); assert(facts.untracked.includes(fixture.untracked)); return actual; }); });
-      await step('sync-real-local-bare-pull-merge-push', async () => {
-        await open(fixture.repositories.sync); await trust(fixture.repositories.sync); const before = await repositorySnapshot(run, fixture.repositories.sync), remoteBefore = await repositorySnapshot(run, fixture.repositories.remote); assertSameSnapshot(accepted.sync, before); assertSameSnapshot(accepted.remote, remoteBefore); const sequence = (await observe()).shell.sequence;
-        assert(samePath(readOwned(run, fixture.repositories.sync, ['config', '--get', 'remote.origin.url']).toString('utf8').trim(), fixture.repositories.remote), 'Sync remote must be the exact owned local bare fixture.');
-        await wd.click(SELECTORS.sync); await wait('native sync and refresh settled', view => view.shell.task === 'idle' && Number(view.shell.sequence) > Number(sequence), 60_000);
-        const next = await repositorySnapshot(run, fixture.repositories.sync), remoteNext = await repositorySnapshot(run, fixture.repositories.remote); const parents = readOwned(run, fixture.repositories.sync, ['show', '-s', '--format=%P', 'HEAD']).toString('utf8').trim().split(' '); assert.deepEqual(parents, [fixture.syncLocal, fixture.syncIncoming]); assert.equal(remoteNext.head, next.head); assert.deepEqual(workingBytes(before).filter(item => item.path !== 'incoming.txt'), workingBytes(next).filter(item => item.path !== 'incoming.txt')); assert.equal(next.status, ''); accepted.sync = next; accepted.remote = remoteNext; mutations.push({ label: 'sync-local-bare', source: 'automated-test', before, after: next, remoteBefore, remoteAfter: remoteNext }); return { head: next.head, parents, remoteHead: remoteNext.head, evidence: await archive('13-sync-local-bare') };
+      await step('graph-head-and-stash-navigation', async () => {
+        await wd.chord(String.fromCharCode(0xe009), 's'); await wait('stash in graph', view => selected(view, fixture.stashOid));
+        await wd.chord(String.fromCharCode(0xe009), 'h'); await wait('HEAD in graph', view => selected(view, fixture.review));
+        return archive('13-head');
+      });
+      await step('graph-restore-history-diff', async () => {
+        await openFile(fixture.readPath); await mode('split', fixture.newText.split(String.fromCharCode(10))[0]);
+        await open(fixture.repositories.bravo); await wait('second repository', view => view.shell.head === fixture.bravoHead);
+        await open(fixture.repositories.alpha);
+        const restored = await wait('restored merge Diff', view => selected(view, fixture.review) && view.diff.path === fixture.readPath && view.diff.busy === 'false' && view.diff.split);
+        assert(restored.diff.code.join(' ').includes(fixture.newText.split(String.fromCharCode(10))[0]));
+        await historyTab(); await wait('explicit history keeps file', view => selected(view, fixture.review) && !view.diff.visible && view.inspector.files.some(file => file.title === fixture.readPath && file.selected === 'true'));
+        return archive('14-restored-history');
       });
     }
     if (options.suite === 'full') {
@@ -455,45 +395,8 @@ export async function main(argv = process.argv.slice(2)) {
         view = await wait('only successful real text diff reviewed', view => view.inspector.reviewed.length === 1 && view.inspector.reviewed[0] === fixture.readPath);
         await wd.clickText('.ci-actions button', 'End review'); return archive('14-review-success-only');
       });
-      for (const [kind, label] of [['conflict', 'native-sync-conflict-no-push'], ['push-error', 'native-sync-push-error-no-false-success']]) {
-        await step(label, async () => {
-          const target = fixture.syncNegatives[kind]; await open(target.worktree); await trust(target.worktree);
-          const before = await repositorySnapshot(run, target.worktree), remoteBefore = await repositorySnapshot(run, target.remote); assertSameSnapshot(accepted[`${target.prefix}Worktree`], before); assertSameSnapshot(accepted[`${target.prefix}Remote`], remoteBefore);
-          await wd.click(SELECTORS.sync);
-          const error = await wait('real negative sync stops with visible error', view => view.errors.length > 0 && view.shell.task === 'idle' && view.local.busy === 'false', 60_000, { allowErrors: true });
-          const next = await repositorySnapshot(run, target.worktree), remoteNext = await repositorySnapshot(run, target.remote); assertSameSnapshot(remoteBefore, remoteNext, 'Negative sync must not push after conflict/failure.');
-          if (kind === 'conflict') { assert.equal(next.head, target.localHead, 'Conflicted merge must not falsely advance HEAD.'); assert(readOwned(run, target.worktree, ['ls-files', '-u']).length > 0, 'Need actual conflicted index stages.'); assert.equal((await readFile(join(next.identity.gitDir, 'MERGE_HEAD'), 'utf8')).trim(), target.incomingHead); }
-          else { assert.deepEqual(readOwned(run, target.worktree, ['show', '-s', '--format=%P', 'HEAD']).toString('utf8').trim().split(' '), [target.localHead, target.incomingHead]); assert.equal(next.status, '', 'Successful pull integration must be preserved after push failure.'); }
-          accepted[`${target.prefix}Worktree`] = next;
-          mutations.push({ label, source: 'automated-test', before, after: next, remoteBefore, remoteAfter: remoteNext, expectedFailureObserved: error.errors });
-          await archive(`negative-sync-${kind}`, { allowErrors: true });
-          await wd.click('.notice-strip.error button[aria-label="Dismiss error"]');
-          if ((await observe({ allowErrors: true })).errors.length) {
-            // Component-local expected-error text belongs to this repository.
-            // A real repository activation clears that owner; it is not hidden
-            // by DOM mutation or accepted as a successful sync.
-            await wd.click(SELECTORS.open); await wait('actual open dialog after negative sync', view => view.dialogs.length > 0, 10_000, { allowErrors: true });
-            await selectOption(wd, SELECTORS.openMode, 'repository'); await wd.fill(SELECTORS.openPath, fixture.repositories.bravo); await wd.click(SELECTORS.openSubmit);
-            await wait('actual repository switch clears previous owner error', view => !view.dialogs.length && samePath(view.shell.path, fixture.repositories.bravo) && view.shell.task === 'idle');
-          }
-          return { head: next.head, remoteHeadUnchanged: remoteNext.head, errors: error.errors };
-        });
-      }
-      await step('native-sync-inflight-cancel-no-push', async () => {
-        const target = fixture.syncNegatives.cancel; await open(target.worktree); await trust(target.worktree);
-        const before = await repositorySnapshot(run, target.worktree), remoteBefore = await repositorySnapshot(run, target.remote);
-        await wd.click(SELECTORS.sync); await wait('actual guarded sync is running', view => view.shell.task === 'running' && view.local.busy === 'true', 15_000);
-        await wd.clickText('.notice-strip button', 'Cancel current task');
-        const stopped = await wait('actual sync cancellation settles', view => view.shell.task === 'idle' && view.local.busy === 'false', 45_000, { allowErrors: true });
-        assert(stopped.errors.some(message => /cancel/i.test(message)), 'Cancellation must report its real stopped result, not infer success.');
-        const next = await repositorySnapshot(run, target.worktree), remoteNext = await repositorySnapshot(run, target.remote); assertSameSnapshot(remoteBefore, remoteNext, 'Cancelled sync must never push.'); assert.equal(next.head, before.head, 'Bounded pre-merge hook cancellation should leave HEAD unchanged; this is observed, not promised rollback.');
-        accepted.cancelWorktree = next; mutations.push({ label: 'native-sync-inflight-cancel-no-push', source: 'automated-test', before, after: next, remoteBefore, remoteAfter: remoteNext, cancelledErrors: stopped.errors }); await archive('negative-sync-cancel', { allowErrors: true });
-        await wd.click('.notice-strip.error button[aria-label="Dismiss error"]');
-        await wd.click(SELECTORS.open); await wait('actual open dialog after sync cancel', view => view.dialogs.length > 0, 10_000, { allowErrors: true }); await selectOption(wd, SELECTORS.openMode, 'repository'); await wd.fill(SELECTORS.openPath, fixture.repositories.alpha); await wd.click(SELECTORS.openSubmit); await wait('actual switch away from cancelled owner', view => !view.dialogs.length && samePath(view.shell.path, fixture.repositories.alpha) && view.shell.task === 'idle');
-        return { errors: stopped.errors, head: next.head, remoteHead: remoteNext.head };
-      });
       await step('native-diff-read-error-and-retry', async () => {
-        const target = fixture.syncNegatives.fault; await open(target.path); await trust(target.path); await selectCommit(target.review); await selectOption(wd, SELECTORS.fileView, 'list');
+        const target = fixture.readFault; await open(target.path); await trust(target.path); await selectCommit(target.review); await selectOption(wd, SELECTORS.fileView, 'list');
         const before = await repositorySnapshot(run, target.path); assertSameSnapshot(accepted.fault, before);
         const object = await fingerprint(target.looseObject), objectIdentity = await lstat(target.looseObject); assert(inside(before.identity.gitDir, target.looseObject));
         const quarantine = join(run.output, 'quarantined-loose-blob'); await mkdir(quarantine); const stored = join(quarantine, 'owned-blob');
@@ -521,34 +424,6 @@ export async function main(argv = process.argv.slice(2)) {
         await wait('real diff retry succeeds after exact object restoration', view => view.diff.path === 'fault.txt' && view.diff.busy === 'false' && view.diff.code.join('\n').includes('Dedicated missing-object diff target'), 25_000, { allowErrors: true });
         await dismissExpectedErrors(); assertSameSnapshot(before, await repositorySnapshot(run, target.path)); return { expectedError: error.errors, restoredObjectSha256: object.sha256, evidence: await archive('negative-missing-blob-retry') };
       });
-      await step('native-working-stale-expected-index-rejection', async () => {
-        const target = fixture.syncNegatives.fault; await wd.click('.workbench-tabs > button:nth-child(2)'); await wait('dedicated stale-index local panel', view => view.local.visible && view.shell.task === 'idle');
-        await wd.click(`${localFile('unstaged', target.stalePath)} [data-action="discard-file"]`);
-        const review = await wait('destructive intent captured before index mutation', view => view.dialogs.some(dialog => dialog.expected === 'discard'));
-        assert(review.dialogs[0].paths.includes(target.stalePath)); await wd.fill('.ch-confirm input[name="confirmation"]', 'discard');
-        await faultStageIndex(target.path);
-        // Give the real watcher a bounded opportunity to invalidate the old
-        // lease; do not manufacture or assume a rejection. If the dialog still
-        // owns an enabled confirmation, submit it through the real UI and
-        // require an explicit rejection with no additional bytes/index changes.
-        let stopped;
-        try { stopped = await wait('same-XY index fingerprint invalidates intent', view => view.dialogs.length === 0 || view.errors.length > 0 || view.dialogs.some(dialog => dialog.confirmDisabled === true), 5000, { allowErrors: true }); }
-        catch (error) { if (!error.message.startsWith('Timed out')) throw error; await wd.click('.ch-confirm [data-action="confirm-discard"]'); stopped = await wait('same-XY stale confirmation explicitly rejected', view => view.errors.length > 0 || view.dialogs.length === 0, 15_000, { allowErrors: true }); }
-        assertSameSnapshot(accepted.fault, await repositorySnapshot(run, target.path), 'Stale destructive intent must not mutate beyond the explicit harness index replacement.');
-        if (stopped.dialogs.length) await wd.clickText('.ch-confirm footer button', 'Cancel'); await dismissExpectedErrors();
-        await open(fixture.repositories.bravo); await open(target.path); return { expectedStaleStop: true, errors: stopped.errors, harnessMutation: 'harness-fault-stage-literal-index-path' };
-      });
-      await step('native-gitlink-snapshot-rejection', async () => {
-        const target = fixture.syncNegatives.fault; await wd.click('.workbench-tabs > button:nth-child(2)'); await wait('dirty gitlink listed', view => view.local.visible && view.local.files.some(item => item.path === 'fault-module' && item.group === 'unstaged'));
-        const before = await repositorySnapshot(run, target.path), childBefore = await repositorySnapshot(run, fixture.repositories.faultModule);
-        const disabled = await wd.script('return document.querySelector(arguments[0])?.disabled;', [`${localFile('unstaged', 'fault-module')} [data-action="stage-file"]`]);
-        if (!disabled) await wd.click(`${localFile('unstaged', 'fault-module')} [data-action="stage-file"]`);
-        else await wd.click('.ch-group[data-group="unstaged"] [data-action="stage-listed"]');
-        const blocked = await wait('gitlink staging explicitly rejected by native/controller guard', view => view.errors.some(message => /submodule|gitlink|child HEAD.*unchanged|dirty child/i.test(message)), 15_000, { allowErrors: true });
-        assertSameSnapshot(before, await repositorySnapshot(run, target.path)); assertSameSnapshot(childBefore, await repositorySnapshot(run, fixture.repositories.faultModule));
-        await archive('negative-gitlink', { allowErrors: true }); await dismissExpectedErrors(); await open(fixture.repositories.alpha); return { disabledSinglePath: disabled, blocked: blocked.errors };
-      });
-      for (const scenario of PENDING_FULL_SCENARIOS) await step(scenario, async () => { throw new BlockedError('This release scenario has not yet been implemented in the Vue WebDriver fixture runner. It was not executed and is not passed by another suite.'); }, { allowBlocked: true });
     }
     await step('native-titlebar-actual-maximize-restore-minimize', async () => {
       await wd.call('POST', `${wd.prefix}/window/rect`, { width: 1455, height: 950 }); let windows = await nativeWindow(); assert.equal(windows.length, 1); assert.equal(windows[0].maximized, false); const baseline = windows[0];
@@ -567,7 +442,7 @@ export async function main(argv = process.argv.slice(2)) {
       await wd.click(SELECTORS.separator); await wd.keys([KEY.right]);
       const baselineView = await observe();
       await until('actual directory sidebar width flushed before restart', async () => { const state = await readJson(join(run.profileDirectory, 'state.json')); return samePath(state.directoryScope?.root, fixture.root) && Math.abs(state.directoryScope.width - baselineView.sidebar.width) <= 3 ? state : false; }, { timeout: 10_000 });
-      const before = await observe(); const beforeNativeRect = await wd.call('GET', `${wd.prefix}/window/rect`); await wd.click('.usage-recorder > summary'); await wd.clickText('.usage-actions button', 'Stop'); await wait('automated usage session explicitly stopped', view => view.usage.status?.startsWith('Stopped')); await wd.click('.usage-close'); await archive('17-before-reopen');
+      const before = await observe(); const beforeNativeRect = await wd.call('GET', `${wd.prefix}/window/rect`); await archive('17-before-reopen');
       const oldSession = { ...run.manifest.session, closedAt: new Date().toISOString() };
       await wd.call('DELETE', wd.prefix); wd.sessionId = null; run.manifest.session = null; (run.manifest.sessions ??= []).push(oldSession); lastSequence = undefined; await run.save();
       const session = await wd.call('POST', '/session', { capabilities: { alwaysMatch: { 'tauri:options': { application: run.manifest.binary.path, args: [`--profile-dir=${run.profileDirectory}`], webviewOptions: { userDataFolder: run.manifest.webviewDataDirectory } } } } }, 90_000); wd.sessionId = session.sessionId; assert(wd.sessionId); assert.notEqual(wd.sessionId, oldSession.id); run.manifest.session = { id: wd.sessionId, endpoint: wd.endpoint, capabilities: session.capabilities, createdAt: new Date().toISOString(), restartedFrom: oldSession.id, args: oldSession.args, webviewOptions: oldSession.webviewOptions }; await owned.snapshot(); await run.save();
@@ -582,34 +457,11 @@ export async function main(argv = process.argv.slice(2)) {
     // This preserves the actual session rather than inventing a missing screenshot.
     if (wd?.sessionId && (failure || options.only)) {
       try { await archiveDesktop(run, wd, 'failure'); } catch (error) { cleanupErrors.push({ phase: 'archive', ...errorInfo(error) }); }
-      try {
-        let view = await wd.script(READ_VUE_DOM);
-        if (/^(Recording|Paused)|正在记录|已暂停/.test(view.usage.status ?? '')) {
-          // Close only run-owned UI modals before a real Stop click. Never invoke
-          // the native recorder directly, rewrite JSONL, or relabel the failure.
-          for (let count = 0; count < 3 && view.dialogs.length; count++) { await wd.keys([KEY.escape]); view = await wd.script(READ_VUE_DOM); }
-          if (!view.usage.open) await wd.click('.usage-recorder > summary');
-          await wd.clickText('.usage-actions button', view.locale === 'zh-CN' ? '结束' : 'Stop');
-          await until('failure usage explicit stop', async () => { const current = await wd.script(READ_VUE_DOM); return /^(Stopped)|已结束/.test(current.usage.status ?? '') && !/Saving|保存/.test(current.usage.status) ? current : false; }, { timeout: 5000 });
-          run.manifest.failureUsageStop = { status: 'stopped', source: 'automated-test', businessResult: failure ? 'failed' : 'subset-only' };
-        }
-      } catch (error) { run.manifest.failureUsageStop = { status: 'not-confirmed', source: 'automated-test', error: errorInfo(error) }; }
     }
     if (wd?.sessionId) { try { await wd.call('DELETE', wd.prefix, undefined, 12_000); if (run.manifest.session) run.manifest.session.closedAt = new Date().toISOString(); } catch (error) { run.manifest.sessionCloseError = errorInfo(error); } wd.sessionId = null; }
     if (monitor) try { await monitor.stop(); } catch (error) { cleanupErrors.push({ phase: 'monitor', ...errorInfo(error) }); }
     try { run.manifest.cleanup = await owned.cleanup(); if (run.manifest.cleanup.remaining?.length || run.manifest.cleanup.errors?.length) throw new Error('Exact owned process cleanup was incomplete.'); } catch (error) { cleanupErrors.push({ phase: 'owned-cleanup', ...errorInfo(error) }); }
     if (fixture) {
-      try {
-        const directory = join(run.profileDirectory, 'usage');
-        const files = (await readdir(directory)).filter(name => name.endsWith('.jsonl'));
-        run.manifest.usageLogs = [];
-        for (const name of files) {
-          const records = (await readFile(join(directory, name), 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line));
-          const verified = assertUsageRecords(records, run.manifest.binary.sha256, [run.profileDirectory, fixture.workspace, ...Object.values(fixture.repositories), fixture.oldText.split('\n')[0], fixture.newText.split('\n')[0], 'Owned Vue draft 中文', 'Owned Vue exact index commit']);
-          run.manifest.usageLogs.push({ ...verified, file: `profile/usage/${name}`, sha256: sha256(await readFile(join(directory, name))) });
-        }
-        if (run.manifest.results.some(result => result.label === 'native-usage-explicit-automated-source' && result.status === 'passed')) assert(files.length > 0, 'Native usage start passed but no log was saved.');
-      } catch (error) { run.manifest.usageValidationError = errorInfo(error); if (!failure) run.manifest.status = 'failed'; }
       const after = {};
       try { for (const [name, path] of Object.entries(fixture.repositories)) after[name] = await repositorySnapshot(run, path); await json(join(run.output, 'repository-after.json'), after); for (const name of Object.keys(accepted)) assertSameSnapshot(accepted[name], after[name], `final integrity ${name}`); run.manifest.integrity = { status: 'passed', repositories: Object.keys(after), acceptedMutations: mutations.length }; }
       catch (error) { run.manifest.integrity = { status: 'failed', error: errorInfo(error) }; run.manifest.status = 'failed'; }
@@ -621,7 +473,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (run.manifest.status === 'passed' && (run.manifest.coverage.missing.length || run.manifest.coverage.duplicates.length || run.manifest.coverage.failed.length)) run.manifest.status = 'failed';
     if (run.manifest.status === 'passed' && run.manifest.coverage.blocked.length) run.manifest.status = 'blocked';
     run.manifest.finishedAt = new Date().toISOString(); await run.save();
-    await json(join(run.output, 'report.json'), { schemaVersion: 1, kind: 'vue-desktop', startedAt: run.manifest.startedAt, finishedAt: run.manifest.finishedAt, source: 'automated-test', status: run.manifest.status, suite: options.suite, scenarioFilter: options.only ?? null, assisted: Boolean(run.manifest.vue.assistedLocalResize), coverage: run.manifest.coverage, binary: run.manifest.binary, results: run.manifest.results, integrity: run.manifest.integrity, usageLogs: run.manifest.usageLogs, usageValidationError: run.manifest.usageValidationError, failureUsageStop: run.manifest.failureUsageStop, cleanup: run.manifest.cleanup, cleanupErrors, limitations: run.manifest.vue.limitations, error: run.manifest.error });
+    await json(join(run.output, 'report.json'), { schemaVersion: 1, kind: 'vue-desktop', startedAt: run.manifest.startedAt, finishedAt: run.manifest.finishedAt, source: 'automated-test', status: run.manifest.status, suite: options.suite, scenarioFilter: options.only ?? null, assisted: Boolean(run.manifest.vue.assistedLocalResize), coverage: run.manifest.coverage, binary: run.manifest.binary, results: run.manifest.results, integrity: run.manifest.integrity, cleanup: run.manifest.cleanup, cleanupErrors, limitations: run.manifest.vue.limitations, error: run.manifest.error });
     console.log(`${run.manifest.status.toUpperCase()} ${join(run.output, 'report.json')}`); process.exitCode = run.manifest.status === 'passed' ? 0 : run.manifest.status === 'blocked' ? 2 : 1;
   }
   return run.manifest;

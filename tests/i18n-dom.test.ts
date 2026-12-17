@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { GithubUpdateInfo, Host, Repository } from '../src/shared/protocol';
+import type { Host, Repository } from '../src/shared/protocol';
 import { StateStore } from '../src/lib/state';
 import { defineMessages, initI18n, setLanguage } from '../src/lib/i18n';
 import { button, closeMenu, contextMenu, disposeBindings, el, field, formDialog, input, loading, resizer, select, setAttribute, setText } from '../src/ui/dom';
 import { showSettings } from '../src/ui/settings';
-import { UpdateCheck } from '../src/ui/updates';
 import { GitActions, type ActionContext } from '../src/ui/actions';
 import { DEFAULT_SETTINGS } from '../src/shared/protocol';
 
@@ -64,12 +63,9 @@ const dom = {
 const asNode = (node: Node): TestNode => node as unknown as TestNode;
 const all = (root: TestNode): TestNode[] => [root, ...root.children.flatMap(all)];
 function find(root: TestNode, predicate: (node: TestNode) => boolean): TestNode { const node = all(root).find(predicate); if (!node) throw new Error('Expected node not found'); return node; }
-const action = (root: TestNode, name: string) => find(root, node => node.dataset.action === name);
 const setting = (root: TestNode, name: string) => find(root, node => node.dataset.setting === name);
-function deferred<T>() { let resolve!: (value: T) => void, reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 async function settle(): Promise<void> { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 const messages = defineMessages('dom-test', { title: 'Title {name}', label: 'Editable value', hint: 'Keep your draft', option: 'First option', invalid: 'Invalid draft', placeholder: 'Type here' }, { title: '标题 {name}', label: '可编辑值', hint: '保留草稿', option: '第一个选项', invalid: '无效草稿', placeholder: '在此输入' });
-const available: GithubUpdateInfo = { status: 'available', currentVersion: '0.2.2', latestVersion: '0.3.0', releaseTag: 'v0.3.0', releaseUrl: 'https://github.com/Memento1990/QGitGraph/releases/tag/v0.3.0', publishedAt: null, releaseNotes: 'Release notes: Keep Apply 保存 literal.', notesTruncated: false };
 const repo: Repository = { id: 'repo', name: 'Apply 保存', path: 'D:/Apply 保存', gitDir: '.git', commonDir: '.git', head: null, branch: 'main', bare: false, trusted: true };
 
 beforeEach(() => {
@@ -180,9 +176,9 @@ describe('live forms and action dialogs', () => {
   });
 });
 
-describe('settings global language and update lifecycle invariants', () => {
+describe('settings global language invariants', () => {
   it('offers a shareable repository local-changes position and relabels it without I/O or rebuilding controls', async () => {
-    vi.useFakeTimers(); const saveState = vi.fn(async (_state: unknown) => {}), host = { saveState, checkForUpdates: vi.fn(), exportConfig: vi.fn() };
+    vi.useFakeTimers(); const saveState = vi.fn(async (_state: unknown) => {}), host = { saveState, exportConfig: vi.fn() };
     const changed = vi.fn(), onError = vi.fn(), store = new StateStore(saveState, onError);
     await showSettings(host as unknown as Host, store, repo, null, changed, onError);
     const dialog = dom.querySelector('.settings-dialog')!, position = setting(dialog, 'localChangesPosition');
@@ -196,11 +192,11 @@ describe('settings global language and update lifecycle invariants', () => {
     setLanguage('zh-CN');
     expect(position.textContent).toContain('中间面板'); expect(position.textContent).toContain('历史内嵌'); expect(dialog.textContent).toContain('本地更改位置');
     expect(position.value).toBe('inline'); expect(position.valueWrites).toBe(writes); expect(dom.activeElement).toBe(position); expect(all(dialog)).toEqual(before);
-    await vi.advanceTimersByTimeAsync(500); expect(saveState).toHaveBeenCalledTimes(calls); expect(host.checkForUpdates).not.toHaveBeenCalled(); expect(host.exportConfig).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500); expect(saveState).toHaveBeenCalledTimes(calls); expect(host.exportConfig).not.toHaveBeenCalled();
     expect(changed).toHaveBeenCalledOnce(); expect(onError).not.toHaveBeenCalled();
   });
   it('persists global language from repository scope without touching invalid raw input, calling changed, or recreating Settings', async () => {
-    vi.useFakeTimers(); const saveState = vi.fn(async (_state: unknown) => {}), host = { saveState, checkForUpdates: vi.fn(), exportConfig: vi.fn() };
+    vi.useFakeTimers(); const saveState = vi.fn(async (_state: unknown) => {}), host = { saveState, exportConfig: vi.fn() };
     const onError = vi.fn(), changed = vi.fn(), languageChanged = vi.fn(), store = new StateStore(saveState, onError);
     await showSettings(host as unknown as Host, store, repo, null, changed, onError, languageChanged);
     const dialog = dom.querySelector('.settings-dialog')!, palette = setting(dialog, 'graphColors'), language = setting(dialog, 'language');
@@ -209,26 +205,8 @@ describe('settings global language and update lifecycle invariants', () => {
     language.value = 'zh-CN'; language.emit('change');
     expect(store.state.settings.language).toBe('zh-CN'); expect(store.state.repoSettings[repo.id]).toBeUndefined(); expect(language.disabled).toBe(false);
     expect(error.textContent).toContain('请输入有效的 JSON'); expect(palette.value).toBe('{invalid draft'); expect(palette.valueWrites).toBe(writes); expect(dom.activeElement).toBe(palette); expect([palette.selectionStart, palette.selectionEnd]).toEqual([2, 9]);
-    expect(all(dialog)).toEqual(before); expect(changed).not.toHaveBeenCalled(); expect(languageChanged).toHaveBeenCalledOnce(); expect(host.checkForUpdates).not.toHaveBeenCalled();
+    expect(all(dialog)).toEqual(before); expect(changed).not.toHaveBeenCalled(); expect(languageChanged).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(500); expect(saveState).toHaveBeenCalled(); expect(onError).not.toHaveBeenCalled();
     expect(saveState.mock.calls.at(-1)?.[0]).toMatchObject({ settings: { language: 'zh-CN' }, repoSettings: {} });
-  });
-  it('preserves the same pending update controller, request generation and controls across language changes and ignores late response after disposal', async () => {
-    const request = deferred<GithubUpdateInfo>(), host = { checkForUpdates: vi.fn(() => request.promise), openUrl: vi.fn(async () => {}) };
-    const controller = new UpdateCheck(host, '0.2.2'), root = asNode(controller.element); dom.body.append(root); const control = action(root, 'check-for-updates'); control.emit('click');
-    const before = all(root), pending = find(root, node => node.dataset.updateStatus === 'checking'); setLanguage('zh-CN');
-    expect(all(root)).toEqual(before); expect(control.disabled).toBe(true); expect(pending.textContent).toBe('正在检查最新稳定版本…'); expect(host.checkForUpdates).toHaveBeenCalledOnce(); expect(host.openUrl).not.toHaveBeenCalled();
-    controller.dispose(); const closed = root.textContent; setLanguage('en'); expect(root.textContent).toBe(closed); request.resolve(available); await settle(); expect(root.textContent).toBe(closed);
-  });
-  it('keeps an update error localized without truncating the original diagnostic or retrying requests', async () => {
-    const raw = 'native failure ' + '保存 {path} / '.repeat(600), host = { checkForUpdates: vi.fn(async () => { throw { code: 'UPDATE_NETWORK', message: raw, detail: 'original tail detail' }; }), openUrl: vi.fn(async () => {}) };
-    const controller = new UpdateCheck(host, '0.2.2'), root = asNode(controller.element); dom.body.append(root); action(root, 'check-for-updates').emit('click'); await settle();
-    setLanguage('zh-CN'); expect(root.textContent).toContain('无法检查更新'); expect(root.textContent).toContain(raw); expect(root.textContent).toContain('original tail detail'); expect(host.checkForUpdates).toHaveBeenCalledOnce(); controller.dispose();
-  });
-  it('localizes the completed release presentation while preserving release notes verbatim and never requesting twice', async () => {
-    const host = { checkForUpdates: vi.fn(async () => available), openUrl: vi.fn(async () => {}) }, controller = new UpdateCheck(host, '0.2.2'), root = asNode(controller.element); dom.body.append(root);
-    action(root, 'check-for-updates').emit('click'); await settle(); const before = all(root), notes = root.querySelector('pre')!;
-    setLanguage('zh-CN'); expect(root.textContent).toContain('有新的稳定版本可用'); expect(root.textContent).toContain('打开版本发布页面'); expect(notes.textContent).toBe(available.releaseNotes); expect(all(root)).toEqual(before);
-    expect(host.checkForUpdates).toHaveBeenCalledOnce(); expect(host.openUrl).not.toHaveBeenCalled(); controller.dispose();
   });
 });

@@ -29,7 +29,7 @@ export interface RepositoryTreeModel {
   summaries?: RepositorySummaryMap;
 }
 
-export type RepositoryRowActionKind = 'branch' | 'sync' | 'commit' | 'refresh' | 'more';
+export type RepositoryRowActionKind = 'branch' | 'refresh' | 'more';
 
 export interface RepositoryTreeCallbacks {
   onActivate(candidate: RepositoryCandidate): void;
@@ -190,7 +190,7 @@ export class RepositoryTree {
     const id = `repository-tree-${++nextTreeId}`;
     setAttribute(this.element, 'aria-label', m('title'));
     this.tree.setAttribute('role', 'tree');
-    // Independent sibling region: local forms/lists never live inside a treeitem.
+    // Independent sibling region: local lists never live inside a treeitem.
     this.local.setAttribute('role', 'region'); this.local.hidden = true;
     this.tree.addEventListener('scroll', this.visibilityChanged, { passive: true });
     if (typeof ResizeObserver !== 'undefined') {
@@ -259,7 +259,7 @@ export class RepositoryTree {
     this.scheduleVisibleCandidates();
   }
 
-  /** Move the owner's one local editor/list; never clone, rebuild, or dispose its bindings. */
+  /** Move the owner's one local list; never clone, rebuild, or dispose its bindings. */
   mountLocal(element: HTMLElement | null, path: string | null): void {
     if (this.destroyed) return;
     const restoreFocus = preserveFocus(element);
@@ -287,7 +287,7 @@ export class RepositoryTree {
     this.visibilityFrame = null; this.resizeObserver?.disconnect();
     if (typeof window !== 'undefined') window.removeEventListener?.('resize', this.visibilityChanged);
     this.tree.removeEventListener?.('scroll', this.visibilityChanged);
-    // The owner will either remount or dispose the local editor/list itself.
+    // The owner will either remount or dispose the local list itself.
     if (this.localElement && this.local.contains(this.localElement)) this.localElement.remove();
     this.localElement = null; this.local.remove();
     disposeBindings(this.local);
@@ -314,7 +314,7 @@ export class RepositoryTree {
     status.setAttribute('role', 'img');
     const actions = el('div', 'repository-tree-actions'); actions.setAttribute('role', 'group');
     const controls = new Map<RepositoryRowActionKind, HTMLButtonElement>([['branch', branchControl]]);
-    for (const [kind, glyph] of [['sync', 'compare'], ['commit', 'commit'], ['refresh', 'refresh'], ['more', 'more']] as const satisfies readonly (readonly [RepositoryRowActionKind, IconName])[]) {
+    for (const [kind, glyph] of [['refresh', 'refresh'], ['more', 'more']] as const satisfies readonly (readonly [RepositoryRowActionKind, IconName])[]) {
       const control = el('button', 'button icon-button repository-tree-action', icon(glyph));
       control.type = 'button'; control.dataset.action = `repository-${kind}`;
       controls.set(kind, control); actions.append(control);

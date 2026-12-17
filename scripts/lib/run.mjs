@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertFixtureDirectory } from './sandbox.mjs';
 
 export const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -40,14 +41,15 @@ export function isMain(url) { return !!process.argv[1] && samePath(fileURLToPath
 const jsonWriteQueues = new Map();
 const jsonRenameRetryDelays = [25, 50, 100, 200, 250, 250, 250, 250, 250, 250, 250];
 export async function renameJsonFile(temporary, file, { platform = process.platform, renameFile = rename, wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)) } = {}) {
+  let backoff = 0;
   for (let attempt = 0; ; attempt++) {
     try { await renameFile(temporary, file); return; }
     catch (error) {
-      // Windows readers can briefly hold a handle without delete sharing. Retry
-      // only that replacement, in the same file queue, for at most 12 attempts
-      // and 2,125ms of backoff. Never delete the current ownership file.
-      if (platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code) || attempt >= jsonRenameRetryDelays.length) throw error;
-      await wait(jsonRenameRetryDelays[attempt]);
+      if (platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code)) throw error;
+      // 先等异步文件操作让出句柄，避免定时器与持续读取同频。旧文件始终保留。
+      if (attempt % 8 !== 7) continue;
+      if (backoff === jsonRenameRetryDelays.length) throw error;
+      await wait(jsonRenameRetryDelays[backoff++]);
     }
   }
 }
@@ -142,6 +144,7 @@ export function isolatedEnvironment(paths, base = process.env) {
   return env;
 }
 export async function createRun(directory, kind) {
+  if (!['source-archive', 'performance-readonly', 'helper-test'].includes(kind)) assertFixtureDirectory(directory);
   const output = await claimEmptyDirectory(directory);
   const runId = randomUUID();
   const profileDirectory = join(output, 'profile');

@@ -1,14 +1,8 @@
 fn main() {
-    println!("cargo:rerun-if-env-changed=QG_SOURCE_BUILD");
     let attributes =
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&[
             "diagnostics",
-            "check_for_updates",
             "get_performance_data",
-            "usage_status",
-            "usage_start",
-            "usage_boundary",
-            "usage_append",
             "load_state",
             "save_state",
             "pick_repository",
@@ -23,7 +17,6 @@ fn main() {
             "get_refs",
             "get_history",
             "get_working_state",
-            "get_working_index",
             "get_commit_detail",
             "compare_commits",
             "get_diff",
@@ -33,7 +26,6 @@ fn main() {
             "get_remotes",
             "get_repo_config",
             "git_action",
-            "working_action",
             "cancel_request",
             "open_terminal",
             "open_editor",

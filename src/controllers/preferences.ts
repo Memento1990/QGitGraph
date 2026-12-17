@@ -1,5 +1,5 @@
 import { computed, shallowRef } from 'vue';
-import { DEFAULT_SETTINGS, type AppSettings, type ConfigImport, type GithubUpdateInfo, type Host, type Repository, type SettingsPatch } from '../shared/protocol';
+import { DEFAULT_SETTINGS, type AppSettings, type ConfigImport, type Host, type Repository, type SettingsPatch } from '../shared/protocol';
 import { type Language, type Localizable, type Locale, resolveLocale } from '../lib/i18n';
 import { GLOBAL_ONLY_SETTINGS, SETTINGS_BOUNDS, SETTINGS_ENUMS, isRecord, mergeSettingsPatches, normalizeSettings, normalizeSettingsPatch, prepareConfigImport, validateSettingsPatch, type SettingsIssue } from '../lib/settings-schema';
 import { label, m as settingsMessage, type SettingLabelKey } from '../i18n/settings';
@@ -192,35 +192,4 @@ export function createPreferencesDraft(input: PreferenceInput) {
 /** Reactively resolve explicit device language without mutating shared i18n from an uncommitted draft. */
 export function settingsLocale(language: Language, systemLanguages?: readonly string[]): Locale {
   return resolveLocale(language, systemLanguages ?? (typeof navigator === 'undefined' ? [] : navigator.languages?.length ? navigator.languages : [navigator.language]));
-}
-
-const MAX_NOTES_BYTES = 16 * 1024;
-function version(value: unknown, stable = false): string | null {
-  if (typeof value !== 'string' || value.length > 128) return null;
-  const match = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(value);
-  return !match || match[0] !== value || stable && match[2] || match[2]?.split('.').some(part => /^0\d+$/.test(part)) ? null : value.replace(/^v/, '');
-}
-/** Updates are narrower than ordinary links: exactly this application's fixed official tag URL. */
-export function officialVueReleaseUrl(info: Pick<GithubUpdateInfo, 'status' | 'latestVersion' | 'releaseTag' | 'releaseUrl'>): string | null {
-  if (!['available', 'current'].includes(info.status)) return null;
-  const tag = version(info.releaseTag, true), latest = version(info.latestVersion, true);
-  if (!tag || tag !== latest) return null;
-  const expected = `https://github.com/Memento1990/QGitGraph/releases/tag/${info.releaseTag}`;
-  return info.releaseUrl === expected ? expected : null;
-}
-export function validateVueRelease(value: unknown): GithubUpdateInfo | null {
-  if (!isRecord(value) || !version(value.currentVersion) || typeof value.notesTruncated !== 'boolean') return null;
-  if (value.status === 'unsupported' || value.status === 'no-release') {
-    if (['latestVersion', 'releaseTag', 'releaseUrl', 'publishedAt', 'releaseNotes'].some(key => value[key] !== null) || value.notesTruncated) return null;
-    return { status: value.status, currentVersion: value.currentVersion as string, latestVersion: null, releaseTag: null, releaseUrl: null, publishedAt: null, releaseNotes: null, notesTruncated: false };
-  }
-  if (value.status !== 'available' && value.status !== 'current') return null;
-  if (value.publishedAt !== null && (typeof value.publishedAt !== 'string' || value.publishedAt.length > 64 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value.publishedAt) || !Number.isFinite(Date.parse(value.publishedAt)))) return null;
-  if (value.releaseNotes !== null && typeof value.releaseNotes !== 'string') return null;
-  const info = value as unknown as GithubUpdateInfo;
-  if (!officialVueReleaseUrl(info)) return null;
-  const bytes = new TextEncoder().encode((info.releaseNotes ?? '').slice(0, MAX_NOTES_BYTES));
-  let end = Math.min(bytes.length, MAX_NOTES_BYTES); if (end < bytes.length) while ((bytes[end] & 0xc0) === 0x80) end--;
-  const notes = new TextDecoder().decode(bytes.subarray(0, end));
-  return { status: info.status, currentVersion: info.currentVersion, latestVersion: info.latestVersion, releaseTag: info.releaseTag, releaseUrl: info.releaseUrl, publishedAt: info.publishedAt, releaseNotes: info.releaseNotes === null ? null : notes, notesTruncated: info.notesTruncated || info.releaseNotes !== null && notes !== info.releaseNotes };
 }

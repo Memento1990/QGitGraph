@@ -1,6 +1,3 @@
-import type { UsageBoundary, UsageEventInput, UsageStart, UsageStatus } from '../controllers/usage';
-export type { UsageBoundary, UsageEventInput, UsageStart, UsageStatus } from '../controllers/usage';
-
 export interface Repository {
   id: string; path: string; name: string; gitDir: string; commonDir: string;
   head: string | null; branch: string | null; trusted: boolean; bare: boolean;
@@ -20,14 +17,6 @@ export interface RepositorySummary {
   path: string; branch: string | null; head: string | null; bare: boolean; trusted: boolean;
   changes: number | null; staged: number | null; unstaged: number | null; untracked: number | null;
   ahead: number | null; behind: number | null; upstream: string | null;
-}
-export interface WorkingFileTarget { path: string; oldPath?: string; status?: string }
-export interface WorkingAction {
-  repoId: string; requestId: string;
-  kind: 'stage' | 'unstage' | 'discard' | 'delete-untracked' | 'commit-staged' | 'sync';
-  files?: WorkingFileTarget[]; message?: string; confirmation?: string;
-  expectedHead?: string | null; expectedIndex?: string;
-  pullMode?: 'ff-only' | 'merge' | 'rebase'; noFastForward?: boolean; sign?: boolean;
 }
 
 export interface TrustRule { path: string; kind: 'directory' | 'repository'; decision: 'allow' | 'deny' }
@@ -224,18 +213,8 @@ export interface PersistedState {
 export interface ConfigImport { version: number; settings: SettingsPatch; warnings: string[] }
 export interface Diagnostics {
   appVersion: string; gitVersion: string | null; gitPath: string | null; platform: string;
-  hostMode?: 'desktop' | 'browser' | 'demo';
+  hostMode?: 'desktop' | 'browser';
   configDirectory?: string; warnings?: string[]; performanceEnabled?: boolean;
-}
-export interface GithubUpdateInfo {
-  status: 'available' | 'current' | 'no-release' | 'unsupported';
-  currentVersion: string;
-  latestVersion: string | null;
-  releaseTag: string | null;
-  releaseUrl: string | null;
-  publishedAt: string | null;
-  releaseNotes: string | null;
-  notesTruncated: boolean;
 }
 export interface NativePerformanceSpan {
   id: number; sequence: number; requestId: string; phase: string; verb: string;
@@ -251,14 +230,8 @@ export interface AppError { code: string; message: string; detail?: string }
 
 export interface Host {
   diagnostics(): Promise<Diagnostics>;
-  /** Manual check of this application's fixed public GitHub release source. */
-  checkForUpdates(): Promise<GithubUpdateInfo>;
   /** Opt-in in-memory native diagnostics only; absent in browser/demo hosts. */
   getPerformanceData?(clear?: boolean): Promise<NativePerformanceData>;
-  usageStatus?(): Promise<UsageStatus>;
-  usageStart?(input: UsageStart): Promise<UsageStatus>;
-  usageBoundary?(boundary: UsageBoundary): Promise<UsageStatus>;
-  usageAppend?(event: UsageEventInput): Promise<UsageStatus>;
   loadState(): Promise<PersistedState>; saveState(state: PersistedState): Promise<void>;
   pickRepository(purpose?: 'repository' | 'directory'): Promise<string | null>;
   openRepository(path: string, requestId?: string, scopeRoot?: string): Promise<Repository>;
@@ -272,8 +245,6 @@ export interface Host {
   windowMaximized?(): Promise<boolean>;
   discoverRepositories(path: string, depth: number, requestId?: string): Promise<RepositoryDiscovery>;
   probeRepository?(candidate: RepositoryCandidate, scopeRoot: string, requestId: string): Promise<RepositorySummary>;
-  workingAction?(action: WorkingAction): Promise<ActionResult>;
-  workingIndex?(repoId: string, requestId: string): Promise<string>;
   snapshot(repoId: string, requestId: string): Promise<RepositorySnapshot>;
   refs(repoId: string, requestId: string): Promise<GitRef[]>;
   history(query: HistoryQuery): Promise<HistoryPage>;
@@ -311,7 +282,7 @@ export const DEFAULT_DIALOGS: DialogDefaults = {
   worktreeResetMode: 'mixed', stashIncludeUntracked: true,
 };
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'dark', language: 'system', detailPosition: 'right', localChangesPosition: 'middle', diffView: 'unified', graphStyle: 'curved',
+  theme: 'dark', language: 'system', detailPosition: 'inline', localChangesPosition: 'middle', diffView: 'unified', graphStyle: 'curved',
   dateFormat: 'local', dateSource: 'author', pageSize: 300, initialLoad: 300, loadMore: 100,
   order: 'date', rowHeight: 28, fontSize: 13,
   graphColors: ['#80b8e5', '#d4a5d9', '#9bc487', '#d9b678', '#74c2bd', '#e09696', '#9caced', '#c4c787'],

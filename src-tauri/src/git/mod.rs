@@ -5,7 +5,6 @@ mod process;
 pub mod read;
 #[cfg(windows)]
 mod windows_process;
-mod working_actions;
 
 use crate::{
     error::{AppError, Result},
@@ -1306,7 +1305,7 @@ mod tests {
         assert!(service.version_cache.lock().unwrap().is_none());
     }
     async fn native_fixture() -> (tempfile::TempDir, GitService, Repository) {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(crate::sandbox::scratch()).unwrap();
         let home = directory.path().join("home");
         let root = directory.path().join("repository 中文 with spaces");
         std::fs::create_dir(&home).unwrap();
@@ -1685,156 +1684,6 @@ mod tests {
         assert!(!service.request_cancelled("native-unrelated-request"));
         std::fs::write(Path::new(&repo.path).join("managed-release"), b"release").unwrap();
         drop(independent);
-    }
-
-    #[tokio::test]
-    async fn native_sync_revoke_after_pull_hook_never_starts_push_and_keeps_integrated_head() {
-        let (fixture, service, repo) = native_fixture().await;
-        let remote_path = fixture.path().join("remote.git");
-        std::fs::create_dir(&remote_path).unwrap();
-        let mut remote = repo.clone();
-        remote.path = remote_path.to_string_lossy().into_owned();
-        service
-            .run(
-                &remote,
-                "native-sync-remote-init",
-                crate::state::args(&[
-                    "init",
-                    "--quiet",
-                    "--bare",
-                    "--initial-branch=main",
-                    "--template=",
-                ]),
-                true,
-            )
-            .await
-            .unwrap();
-        for args in [
-            vec![
-                "remote".into(),
-                "add".into(),
-                "origin".into(),
-                remote.path.clone(),
-            ],
-            crate::state::args(&[
-                "-c",
-                "protocol.file.allow=always",
-                "push",
-                "--quiet",
-                "--set-upstream",
-                "origin",
-                "main",
-            ]),
-            crate::state::args(&["config", "user.name", "Native Fixture"]),
-            crate::state::args(&["config", "user.email", "native@example.invalid"]),
-            crate::state::args(&["config", "commit.gpgsign", "false"]),
-        ] {
-            service
-                .run(&repo, "native-sync-prepare", args, true)
-                .await
-                .unwrap();
-        }
-        let original = service
-            .run(
-                &repo,
-                "native-sync-original-head",
-                crate::state::args(&["rev-parse", "HEAD"]),
-                false,
-            )
-            .await
-            .unwrap();
-        std::fs::write(Path::new(&repo.path).join("incoming.txt"), b"incoming\n").unwrap();
-        for args in [
-            crate::state::args(&["add", "--", "incoming.txt"]),
-            crate::state::args(&["commit", "--quiet", "--message=incoming"]),
-            crate::state::args(&[
-                "-c",
-                "protocol.file.allow=always",
-                "push",
-                "--quiet",
-                "origin",
-                "main",
-            ]),
-        ] {
-            service
-                .run(&repo, "native-sync-incoming", args, true)
-                .await
-                .unwrap();
-        }
-        let incoming = service
-            .run(
-                &repo,
-                "native-sync-incoming-head",
-                crate::state::args(&["rev-parse", "HEAD"]),
-                false,
-            )
-            .await
-            .unwrap();
-        service
-            .run(
-                &repo,
-                "native-sync-reset-local",
-                vec!["reset".into(), "--hard".into(), original.trim().into()],
-                true,
-            )
-            .await
-            .unwrap();
-        let ready = fixture.path().join("sync-pull-ready");
-        let release = fixture.path().join("sync-pull-release");
-        let pushed = fixture.path().join("sync-push-started");
-        let shell_path = |path: &Path| path.to_string_lossy().replace('\\', "/");
-        native_hook(
-            &repo,
-            "post-merge",
-            &format!(
-                "#!/bin/sh\nprintf ready > '{}'\nwhile ! test -f '{}'; do sleep 0.02; done\n",
-                shell_path(&ready),
-                shell_path(&release)
-            ),
-        );
-        native_hook(
-            &repo,
-            "pre-push",
-            &format!("#!/bin/sh\nprintf forbidden > '{}'\n", shell_path(&pushed)),
-        );
-        publish(&service, &repo);
-        let _owner = service.begin_request("native-real-sync").unwrap();
-        service
-            .bind_repository_request(&repo, "native-real-sync", true)
-            .unwrap();
-        let action = serde_json::from_value(serde_json::json!({"repoId":repo.id,"requestId":"native-real-sync","kind":"sync","pullMode":"ff-only"})).unwrap();
-        let sync_service = service.clone();
-        let sync_repo = repo.clone();
-        let sync =
-            tokio::spawn(async move { sync_service.working_action(&sync_repo, action).await });
-        wait_for_native_marker(&ready).await;
-        let mut revoked = repo.clone();
-        revoked.trusted = false;
-        publish(&service, &revoked);
-        let error = tokio::time::timeout(Duration::from_secs(5), sync)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(error.code, "CANCELLED");
-        assert!(
-            !pushed.exists(),
-            "revocation after pull must not start push"
-        );
-        assert_eq!(
-            service
-                .run(
-                    &revoked,
-                    "native-sync-head-preserved",
-                    crate::state::args(&["rev-parse", "HEAD"]),
-                    false
-                )
-                .await
-                .unwrap(),
-            incoming
-        );
-        assert!(Path::new(&repo.path).join("incoming.txt").exists());
-        std::fs::write(release, b"release").unwrap();
     }
 
     #[tokio::test]

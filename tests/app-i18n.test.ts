@@ -200,7 +200,7 @@ describe('App-owned presentation-only localization', () => {
     setLanguage('en'); expect(input.placeholder).toBe('Filter commits'); expect(action(root, 'refresh').title).toContain('Refresh'); expectNoWork(forbidden); expect(calls(host)).toEqual(beforeCalls);
   });
 
-  it('localizes the live local composer and open history document in place without IO, document activation, or draft/view changes', async () => {
+  it('localizes the live local list and open history document in place without IO, document activation or view changes', async () => {
     const localPath = 'Local / 保存.ts', historyPath = 'History / {name}.ts';
     const file = (path: string) => ({ path, oldPath: null, status: ' M', additions: 1, deletions: 1, staged: false, unstaged: true });
     const host = makeHost({
@@ -209,7 +209,8 @@ describe('App-owned presentation-only localization', () => {
       diff: vi.fn(async () => ({ patch: '@@ -1 +1 @@\n-old raw\n+new raw / 保存\n', binary: false, truncated: false, oldContent: 'old raw\n', newContent: 'new raw / 保存\n' })),
     });
     const { state, root } = await makeApp(host); await settle(); paint();
-    const draft = action(root, 'local-commit-message'); draft.value = 'Draft raw / 保存 / {name}'; draft.setSelectionRange(3, 11, 'forward'); draft.scrollTop = 9; draft.fire('input');
+    state.selectCommit('WORKTREE', false); await settle(); paint();
+    const list = find(node(state.localChanges.listElement), value => value.classList.contains('local-changes-files'));
     state.selectCommit(oid, false); await settle(); paint();
     action(root, 'toggle-full-message').fire('click'); state.table.scrollTop = 81; state.table.scrollLeft = 43;
     const opening = vi.spyOn(state.historyDocuments, 'open'); find(node(state.details.element), value => value.dataset.path === historyPath).fire('click');
@@ -217,8 +218,8 @@ describe('App-owned presentation-only localization', () => {
     const localPreview = find(node(state.localChanges.previewElement), value => value.classList.contains('diff-scroll'));
     const documentPreview = find(node(state.historyDocuments.surface), value => value.classList.contains('diff-scroll'));
     localPreview.scrollTop = 29; localPreview.scrollLeft = 13; documentPreview.scrollTop = 37; documentPreview.scrollLeft = 17;
-    draft.focus(); draft.composing = true;
-    const nodes = all(root), beforeCalls = calls(host), writes = draft.valueWrites, detail = structuredClone(state.details.view), active = state.historyDocuments.activeId;
+    list.focus(); list.scrollTop = 9;
+    const nodes = all(root), beforeCalls = calls(host), detail = structuredClone(state.details.view), active = state.historyDocuments.activeId;
     const forbidden = [...noWork(state, ['buildToolbar', 'buildQuerybar', 'renderTable', 'renderDirectory', 'renderWorkspace', 'loadHistory', 'loadMetadata', 'openHistoryDocument']),
       ...noWork(state.details, ['show', 'updateSettings', 'refresh']), ...noWork(state.localChanges, ['update', 'setPlacement']), ...noWork(state.historyDocuments, ['activate', 'updateSettings', 'invalidate'])];
     const beforeFrames = frames.size, passes = state.graph.preparePasses;
@@ -226,10 +227,9 @@ describe('App-owned presentation-only localization', () => {
       setLanguage(language);
       expectNoWork(forbidden); expect(calls(host)).toEqual(beforeCalls); expect(all(root)).toEqual(nodes); expect(frames.size).toBe(beforeFrames); expect(state.graph.preparePasses).toBe(passes);
       expect(state.historyDocuments.activeId).toBe(active); expect(state.details.view).toEqual(detail);
-      expect(draft.value).toBe('Draft raw / 保存 / {name}'); expect(draft.valueWrites).toBe(writes); expect(dom.activeElement).toBe(draft);
-      expect([draft.selectionStart, draft.selectionEnd, draft.selectionDirection, draft.scrollTop, draft.composing]).toEqual([3, 11, 'forward', 9, true]);
+      expect(dom.activeElement).toBe(list); expect(list.scrollTop).toBe(9);
       expect([localPreview.scrollTop, localPreview.scrollLeft, documentPreview.scrollTop, documentPreview.scrollLeft]).toEqual([29, 13, 37, 17]);
-      expect(draft.getAttribute('aria-label')).toContain(repo.name); expect(draft.getAttribute('aria-label')).toContain(language === 'zh-CN' ? '提交' : 'Commit');
+      expect(list.getAttribute('aria-label')).toBe(language === 'zh-CN' ? '本地更改文件' : 'Local changed files');
       expect(node(state.historyDocuments.tabs).textContent).toContain(language === 'zh-CN' ? '提交图' : 'Commit graph');
       expect(node(state.localChanges.previewElement).textContent).toContain(localPath); expect(node(state.historyDocuments.surface).textContent).toContain(historyPath);
       expect(node(state.historyDocuments.surface).textContent).toContain('new raw / 保存'); expect(node(state.details.element).textContent).toContain('Raw full message / 保存 / {name}');

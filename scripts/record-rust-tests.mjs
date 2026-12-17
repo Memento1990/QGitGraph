@@ -45,7 +45,7 @@ export async function recordRustTests(output, { root = PROJECT, spawnCargo = spa
 }
 if (isMain(import.meta.url)) {
   const argv = process.argv.slice(2);
-  if (argv[0] === '--help') console.log('node scripts/record-rust-tests.mjs <new-private-output-directory> [--root <project>]\nRuns fresh offline locked Rust library and all required integration targets, including working_actions and untrusted_filters. Refuses reused output and incomplete/legacy target logs.');
+  if (argv[0] === '--help') console.log('node scripts/record-rust-tests.mjs <new-private-output-directory> [--root <project>]\nRuns fresh offline locked Rust library and all required integration targets, including clean_preview and untrusted_filters. Refuses reused output and incomplete/legacy target logs.');
   else {
     const output = argv.shift(); const options = parseArgs(argv, { values: ['root'] });
     await recordRustTests(output, { root: options.root });

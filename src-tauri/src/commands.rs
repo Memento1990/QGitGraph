@@ -36,13 +36,6 @@ pub async fn diagnostics(state: State<'_, AppState>) -> Result<Diagnostics> {
 }
 
 #[tauri::command]
-pub async fn check_for_updates(
-    state: State<'_, AppState>,
-) -> Result<crate::updates::GithubUpdateInfo> {
-    state.updates.check().await
-}
-
-#[tauri::command]
 pub fn get_performance_data(clear: Option<bool>) -> Result<crate::performance::PerformanceData> {
     crate::performance::read(clear.unwrap_or(false)).ok_or_else(|| {
         AppError::new(
@@ -188,17 +181,6 @@ pub async fn get_working_state(
 }
 
 #[tauri::command]
-pub async fn get_working_index(
-    state: State<'_, AppState>,
-    repo_id: String,
-    request_id: String,
-) -> Result<String> {
-    let _request = state.git.begin_request(&request_id)?;
-    let repo = state.repository_for_request(&repo_id, &request_id, false)?;
-    state.git.working_index(&repo, &request_id).await
-}
-
-#[tauri::command]
 pub async fn get_commit_detail(
     state: State<'_, AppState>,
     repo_id: String,
@@ -315,29 +297,6 @@ pub async fn git_action(
         .repository_transaction(&repo, &action.request_id)
         .await?;
     let result = state.git.action(&repo, action).await;
-    let _ = app.emit("repository-changed", &repo.id);
-    result
-}
-
-#[tauri::command]
-pub async fn working_action(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    action: WorkingAction,
-) -> Result<ActionResult> {
-    let _request = state.git.begin_request(&action.request_id)?;
-    let repo = state.repository_for_request(&action.repo_id, &action.request_id, true)?;
-    if !repo.trusted {
-        return Err(AppError::new(
-            "UNTRUSTED",
-            "Trust this repository before running Git operations.",
-        ));
-    }
-    let _transaction = state
-        .git
-        .repository_transaction(&repo, &action.request_id)
-        .await?;
-    let result = state.git.working_action(&repo, action).await;
     let _ = app.emit("repository-changed", &repo.id);
     result
 }

@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue
 import { TreeItem, TreeRoot } from 'reka-ui';
 import {
   Archive, ArrowDown, ArrowUp, ChevronDown, ChevronRight, CornerUpLeft, Folder, FolderGit2, GitBranch,
-  GitCommitHorizontal, GitPullRequestArrow, Package, Plus, RefreshCw, Search, ShieldCheck, Tag,
+  Package, Plus, RefreshCw, Search, ShieldCheck, Tag,
 } from 'lucide-vue-next';
 import RepositoryMenu from '@/components/RepositoryMenu.vue';
 import type { GitRef, Stash, SubmoduleInfo } from '@/shared/protocol';
@@ -120,11 +120,10 @@ function forwardAction(value: NavigationAction) {
   if (repo) action(value.kind, repo);
 }
 function refresh(path: string) { if (!props.busy && path) emit('refresh', path); }
-function actionLabel(key: 'branch' | 'sync' | 'commit' | 'refresh' | 'more', repo: NavigationRepository): string {
+function actionLabel(key: 'branch' | 'refresh' | 'more', repo: NavigationRepository): string {
   return resolveText(repositoryMessages(key, { name: repo.name }), locale.value);
 }
 function branchTitle(repo: NavigationRepository): string { return `${actionLabel('branch', repo)} · ${navigationBranch(repo, locale.value)}`; }
-function syncTitle(repo: NavigationRepository): string { return `${actionLabel('sync', repo)} · ${navigationTracking(repo, locale.value)}`; }
 function changeTitle(repo: NavigationRepository): string { return `${repo.name} · ${text('changes')}: ${navigationCountLabel(repo.changes, locale.value)}`; }
 </script>
 
@@ -179,8 +178,7 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
             <div class="repository-actions" @click.stop @keydown.stop>
               <button type="button" class="branch-button" :disabled="busy || item.value.repo.initialized === false" :title="branchTitle(item.value.repo)" :aria-label="branchTitle(item.value.repo)" @click="action('checkout', item.value.repo)"><GitBranch :size="11" aria-hidden="true" /><span>{{ navigationBranch(item.value.repo, locale) }}</span><ChevronDown :size="10" aria-hidden="true" /></button>
               <div class="fixed-actions">
-                <button type="button" class="sync-button" :disabled="busy || item.value.repo.initialized === false" :title="syncTitle(item.value.repo)" :aria-label="syncTitle(item.value.repo)" @click="action('sync', item.value.repo)"><GitPullRequestArrow :size="12" aria-hidden="true" /><span class="sync-count" aria-hidden="true"><ArrowUp :size="10" />{{ navigationCount(item.value.repo.ahead) }}<ArrowDown :size="10" />{{ navigationCount(item.value.repo.behind) }}</span></button>
-                <button type="button" class="commit-button" :disabled="busy || item.value.repo.initialized === false" :title="actionLabel('commit', item.value.repo)" :aria-label="actionLabel('commit', item.value.repo)" @click="action('commit', item.value.repo)"><GitCommitHorizontal :size="12" aria-hidden="true" /><span>{{ text('commit') }}</span></button>
+                <span class="tracking-count" :title="navigationTracking(item.value.repo, locale)" :aria-label="navigationTracking(item.value.repo, locale)"><ArrowUp :size="10" aria-hidden="true" />{{ navigationCount(item.value.repo.ahead) }}<ArrowDown :size="10" aria-hidden="true" />{{ navigationCount(item.value.repo.behind) }}</span>
                 <button type="button" class="icon-button refresh-button" :disabled="busy || item.value.repo.initialized === false" :title="actionLabel('refresh', item.value.repo)" :aria-label="actionLabel('refresh', item.value.repo)" @click="refresh(item.value.repo.path)"><RefreshCw :size="11" aria-hidden="true" /></button>
               </div>
             </div>
@@ -264,10 +262,8 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
 .branch-button > svg { flex-shrink: 0; }
 .branch-button > span { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .fixed-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; height: 22px; margin-left: auto; gap: 2px; }
-.repository-sidebar .sync-button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 3px; min-width: 61px; height: 22px; padding: 0 2px; border-radius: 3px; color: var(--muted); }
-.sync-count { display: inline-flex; align-items: center; gap: 1px; font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sync-count svg { flex-shrink: 0; }
-.repository-sidebar .commit-button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 3px; min-width: 46px; height: 22px; padding: 0 4px; border-radius: 3px; color: var(--muted); font-size: 10px; white-space: nowrap; }
+.tracking-count { display: inline-flex; align-items: center; gap: 1px; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tracking-count svg { flex-shrink: 0; }
 .repository-sidebar .refresh-button { flex-basis: 22px; color: var(--muted); }
 .reference-row { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 7px 0 calc(24px + var(--navigation-indent)); color: var(--text); font-size: 11px; }
 .reference-row[data-node-kind='tag'] { font-family: Consolas, monospace; }

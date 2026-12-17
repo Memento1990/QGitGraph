@@ -31,7 +31,7 @@ async function fakeDesktop(work) {
     const expected = { identity: { path: repository, gitDir: join(repository, '.git'), bare: false }, head: oid };
     const fixtures = { repositories: { base: repository }, head: oid, snapshots: { base: expected } };
     const run = { output, profileDirectory, manifest: { results: [] }, save: async () => { fake.saves++; } };
-    const boot = { rootCount: 1, repoPath: '', repoHead: '', taskState: 'idle', taskSequence: '0', configDirectory: profileDirectory, hostMode: 'desktop', actionBusy: 'false', locale: 'en', errors: [], dialogCount: 0, openForm: false, openMode: null, openPath: null, trustVisible: false, trusted: null, commitDisabled: null, refreshReady: false, historyReady: false, headRendered: false };
+    const boot = { rootCount: 1, repoPath: '', repoHead: '', taskState: 'idle', taskSequence: '0', configDirectory: profileDirectory, hostMode: 'desktop', actionBusy: 'false', locale: 'en', errors: [], dialogCount: 0, openForm: false, openMode: null, openPath: null, trustVisible: false, trusted: null, hasWriter: false, refreshReady: false, historyReady: false, headRendered: false };
     const fake = { state: boot, pending: [], calls: [], clicks: [], fills: [], scripts: [], observations: [], saves: 0 };
     const allowed = Object.values(selectors);
     const server = createServer(async (request, response) => {
@@ -57,7 +57,7 @@ async function fakeDesktop(work) {
           else if (selector === selectors.submit) {
             assert.equal(fake.state.openMode, 'repository'); assert.equal(fake.state.openPath, repository);
             const before = structuredClone(fake.state);
-            Object.assign(fake.state, { repoPath: repository, repoHead: oid, taskSequence: '3', openForm: false, dialogCount: 0, trustVisible: true, trusted: false, commitDisabled: true, refreshReady: true, historyReady: true, headRendered: true });
+            Object.assign(fake.state, { repoPath: repository, repoHead: oid, taskSequence: '3', openForm: false, dialogCount: 0, trustVisible: true, trusted: false, hasWriter: false, refreshReady: true, historyReady: true, headRendered: true });
             fake.pending = [before, { ...structuredClone(fake.state), taskState: 'running', taskSequence: '1', historyReady: false }, { ...structuredClone(fake.state), taskSequence: '2', historyReady: false }];
             fake.onSubmit?.();
           } else if (selector === selectors.refresh) {
@@ -141,7 +141,7 @@ test('Vue boot rejects wrong mode/profile or prior repository before any UI inpu
 });
 
 test('Vue open and refresh reject identity drift, hidden trust or write-capable mode', async t => {
-  for (const phase of ['open', 'refresh']) for (const [key, value] of [['hostMode', 'demo'], ['configDirectory', resolve('other-profile')], ['repoPath', resolve('other-fixture')], ['repoHead', 'b'.repeat(40)], ['trusted', true], ['trustVisible', false], ['commitDisabled', false], ['actionBusy', 'true'], ['errors', ['Actual UI failure']]]) await t.test(`${phase} ${key}`, async () => fakeDesktop(async ({ ui, wd, fake }) => {
+  for (const phase of ['open', 'refresh']) for (const [key, value] of [['hostMode', 'demo'], ['configDirectory', resolve('other-profile')], ['repoPath', resolve('other-fixture')], ['repoHead', 'b'.repeat(40)], ['trusted', true], ['trustVisible', false], ['hasWriter', true], ['actionBusy', 'true'], ['errors', ['Actual UI failure']]]) await t.test(`${phase} ${key}`, async () => fakeDesktop(async ({ ui, wd, fake }) => {
     const change = () => { fake.pending = []; fake.state[key] = value; };
     if (phase === 'open') { fake.onSubmit = change; await assert.rejects(ui.open()); }
     else { await ui.open(); const before = await ui.idle('ready'); fake.onRefresh = change; await wd.click(ui.refreshSelector); await assert.rejects(ui.idle('actual refresh', before.taskSequence)); }
@@ -189,7 +189,7 @@ test('DOM reader observes actual full HEAD row, busy history, form values and re
   const document = { documentElement: { lang: 'en' }, querySelectorAll: selector => selector === '.app-shell' ? [shell] : selector === '[role="dialog"] .open-form' || selector === '[role="dialog"]' ? [form] : [],
     querySelector: selector => selector === '.repository-commandbar .trust-chip' ? trust : selector === selectors.refresh ? refresh : selector === '.repository-commandbar > button.primary' ? commit : selector === '.hp-list' ? history : null };
   const read = () => vm.runInNewContext(`(function(){${READ_RESOURCE_VUE_DOM}})()`, { document, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) });
-  const result = read(); assert.equal(result.hostMode, 'desktop'); assert.equal(result.configDirectory, run.profileDirectory); assert.equal(result.headRendered, true); assert.equal(result.historyReady, true); assert.equal(result.trusted, false); assert.equal(result.commitDisabled, true); assert.equal(result.openMode, 'repository'); assert.equal(result.openPath, fixtures.repositories.base);
+  const result = read(); assert.equal(result.hostMode, 'desktop'); assert.equal(result.configDirectory, run.profileDirectory); assert.equal(result.headRendered, true); assert.equal(result.historyReady, true); assert.equal(result.trusted, false); assert.equal(result.hasWriter, false); assert.equal(result.openMode, 'repository'); assert.equal(result.openPath, fixtures.repositories.base);
   shell.dataset.repoHead = 'b'.repeat(40); assert.equal(read().headRendered, false);
   history.getAttribute = () => 'true'; assert.equal(read().historyReady, false);
   trust.getClientRects = () => []; assert.equal(read().trustVisible, false);

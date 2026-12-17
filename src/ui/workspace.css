@@ -10,7 +10,6 @@
 .repository-toolbar-branch { max-width: 220px; min-width: 70px; border-color: var(--border-subtle); }
 .repository-toolbar-branch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .repository-toolbar-tracking { color: var(--text-muted); font-size: 10px; white-space: nowrap; }
-.repository-toolbar-count { color: var(--text-muted); font-size: 10px; }
 .workspace-tabs { display: none; flex: 0 0 auto; align-items: center; gap: 3px; min-height: 34px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface-sunken); }
 .workspace-tabs .button { height: 34px; border-radius: 0; }
 .workspace-tabs .button[aria-pressed='true'] { border-bottom-color: var(--accent); color: var(--accent); }
@@ -48,7 +47,6 @@
   .workspace-panels > .resize-handle.vertical { display: none; }
   .repository-toolbar-name { max-width: 28%; }
   .querybar .order-select, .querybar .commit-search + select { display: none; }
-  .repository-toolbar-sync > span, .repository-toolbar-commit > span { display: none; }
 }
 @media (max-width: 900px) {
   .repository-sidebar { max-width: 45vw; }

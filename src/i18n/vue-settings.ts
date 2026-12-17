@@ -21,8 +21,6 @@ export const { m } = defineMessages('vue-settings', {
   diagnosticsLoading: 'Reading local diagnostics…', diagnosticsError: 'Could not read local diagnostics: {detail}',
   diagnosticsRefresh: 'Refresh diagnostics', hostMode: 'Host mode', desktop: 'Desktop', browser: 'Browser', demo: 'Demo', unknown: 'Unknown', unavailable: 'Unavailable',
   nativePerformance: 'Native performance diagnostics', enabled: 'Enabled', disabled: 'Disabled',
-  openUpdates: 'Updates…', updateDescription: 'Manual checks use only the official public GitHub release source. No repository data is sent. Updates are never downloaded or installed automatically.',
-  updateClose: 'Close updates', openingRelease: 'Opening release page…',
 }, {
   draftDescription: '更改暂存在此对话框中。保存时向应用发送已验证的设置补丁，对话框不会直接持久化设置。',
   save: '保存设置', close: '关闭', cancel: '取消', confirm: '确认', retry: '重试',
@@ -43,6 +41,4 @@ export const { m } = defineMessages('vue-settings', {
   diagnosticsLoading: '正在读取本机诊断信息…', diagnosticsError: '无法读取本机诊断信息：{detail}',
   diagnosticsRefresh: '刷新诊断信息', hostMode: '宿主模式', desktop: '桌面', browser: '浏览器', demo: '演示', unknown: '未知', unavailable: '不可用',
   nativePerformance: '原生性能诊断', enabled: '已启用', disabled: '已关闭',
-  openUpdates: '更新…', updateDescription: '仅手动检查官方 GitHub 公开发行源，不发送仓库数据，绝不自动下载或安装更新。',
-  updateClose: '关闭更新', openingRelease: '正在打开版本发布页面…',
 });

@@ -1,6 +1,6 @@
 import type {
   ActionKind, ActionResult, AppSettings, Commit, Containment, Diagnostics, DirectoryScopeState, ExternalSession, GitAction, GitRef, HistoryQuery,
-  HistoryScope, Host, Remote, Repository, RepositoryCandidate, RepositoryDiscovery, RepositorySnapshot, Stash, ViewState, WorkingAction, WorkingState,
+  HistoryScope, Host, Remote, Repository, RepositoryCandidate, RepositoryDiscovery, RepositorySnapshot, Stash, ViewState, WorkingState,
 } from '../shared/protocol';
 import type { GraphRow } from '../lib/graph';
 import { CoalescedRefresh, HistoryLayoutCache, RefreshFlags } from '../lib/performance-models';
@@ -234,13 +234,12 @@ export class App {
     });
     this.historyDocuments.surface.addEventListener('focusin', () => { this.activeWorkspaceTab = 'history'; });
     this.repositoryToolbar = new RepositoryToolbar({
-      branch: anchor => { void this.chooseBranch(anchor); }, sync: () => { void this.syncRepository(); },
-      commit: () => this.showLocalCommit(), refresh: () => { void this.refresh(); }, more: anchor => this.moreMenu(anchor),
+      branch: anchor => { void this.chooseBranch(anchor); }, refresh: () => { void this.refresh(); }, more: anchor => this.moreMenu(anchor),
     });
     this.localChanges = new LocalChangesPane(host, {
       context: () => ({ repo: this.repo, working: this.working, settings: this.settings, busy: this.actionBusy || this.loadingRepo,
         loading: this.metadataLoading, error: this.workingError, generation: this.openGeneration, listSize: this.store.state.layout.localListSize ?? 230 }),
-      execute: action => this.executeWorking(action), error: error => this.showError(error), copy: text => this.copy(text),
+      error: error => this.showError(error), copy: text => this.copy(text),
       position: next => this.updateSettings({ localChangesPosition: next === 'sidebar' ? 'inline' : 'middle' }),
       close: () => this.setLocalOpen(false), settings: patch => this.updateSettings(patch),
       listSize: (next, final) => { this.store.state.layout.localListSize = Math.round(next); if (final) this.store.queue(); },
@@ -282,7 +281,7 @@ export class App {
     this.status = new StatusBar({
       copyPath: path => this.copy(path), changeLanguage: () => { void this.chooseLanguage(); },
       trust: () => { void this.toggleTrust(); }, cancelHistory: () => this.cancelLoading(),
-      cancelWrite: () => this.cancelWrite?.(), openWorking: () => this.showLocalCommit(),
+      cancelWrite: () => this.cancelWrite?.(), openWorking: () => this.setLocalOpen(true),
     });
     this.trustbar.hidden = true; this.diagnosticsbar.hidden = true; this.operationbar.hidden = true; this.errorbar.hidden = true;
     this.diagnosticsbar.setAttribute('role', 'status'); this.diagnosticsbar.setAttribute('aria-live', 'polite');
@@ -678,11 +677,6 @@ export class App {
     else this.activeWorkspaceTab = 'history';
     this.saveLocalMemory(); this.renderWorkspace();
   }
-  private showLocalCommit(): void {
-    if (!this.repo || this.repo.bare) return;
-    if (this.working && !this.working.files.length) { this.toast(wm('noChanges')); return; }
-    this.setLocalOpen(true); this.localChanges.focusMessage();
-  }
   private renderWorkspace(): void {
     const inline = this.settings.localChangesPosition === 'inline' && !this.sidebar.hidden;
     const show = this.localOpen && Boolean(this.repo) && !this.repo?.bare;
@@ -694,7 +688,7 @@ export class App {
     this.localResizer.hidden = !show;
     this.localChanges.setPlacement(inline ? 'sidebar' : 'workspace');
     this.repositoryTree.mountLocal(inline && show ? this.localChanges.listElement : null, inline && show ? this.repo?.path ?? null : null);
-    this.localChanges.update();
+    if (show) this.localChanges.update();
     this.localChanges.listElement.hidden = !show;
     this.workspaceTabs.classList.toggle('has-local-changes', show);
     const tabs = [...this.workspaceTabs.querySelectorAll<HTMLButtonElement>('button')];
@@ -704,15 +698,13 @@ export class App {
       loading: this.loadingRepo || this.metadataLoading, settings: this.settings,
       refreshLabel: m('toolbar.refresh', { shortcut: this.settings.shortcuts.refresh }) });
   }
-  private async repositoryRowAction(candidate: RepositoryCandidate, anchor: HTMLElement, kind: 'branch' | 'sync' | 'commit' | 'refresh' | 'more'): Promise<void> {
+  private async repositoryRowAction(candidate: RepositoryCandidate, anchor: HTMLElement, kind: 'branch' | 'refresh' | 'more'): Promise<void> {
     const intent = ++this.repositoryActionGeneration;
     if (!await this.activateCandidate(candidate, false) || intent !== this.repositoryActionGeneration || this.repo?.path !== candidate.path) return;
     const generation = this.openGeneration;
     if (!this.working && !await this.loadMetadata()) return;
     if (generation !== this.openGeneration || intent !== this.repositoryActionGeneration || this.repo?.path !== candidate.path) return;
     if (kind === 'branch') await this.chooseBranch(anchor.isConnected ? anchor : undefined);
-    else if (kind === 'sync') await this.syncRepository();
-    else if (kind === 'commit') this.showLocalCommit();
     else if (kind === 'refresh') { this.summaries.refresh(candidate.path); await this.refresh(); }
     else this.moreMenu(anchor.isConnected ? anchor : this.repositoryToolbar.element);
   }
@@ -724,19 +716,6 @@ export class App {
       remoteBranch: name => splitRemoteBranch(name, this.remotes),
       checkout: async (kind, preset) => { if (current()) await this.actions.show(kind, preset); },
     });
-  }
-  private async syncRepository(): Promise<void> {
-    const repo = this.repo, generation = this.openGeneration; if (!repo || repo.bare || this.actionBusy) return;
-    if (!this.working && !await this.loadMetadata()) return;
-    if (this.openGeneration !== generation || this.repo?.id !== repo.id) return;
-    if (!this.working?.upstream) {
-      if (await confirmDialog(wm('configureUpstream'), wm('noUpstream'), wm('configureUpstream'))
-        && generation === this.openGeneration && this.repo?.id === repo.id) await this.actions.show('set-upstream');
-      return;
-    }
-    await this.executeWorking({ kind: 'sync', expectedHead: repo.head, pullMode: this.settings.dialogDefaults.pullMode,
-      noFastForward: this.settings.dialogDefaults.pullNoFastForward,
-      sign: this.settings.commitSigning === 'git' ? undefined : this.settings.commitSigning === 'sign' });
   }
   private async openHistoryDocument(request: HistoryFileRequest): Promise<void> {
     if (request.repo.id !== this.repo?.id) return;
@@ -861,7 +840,7 @@ export class App {
       // Repeated edits can have an identical status fingerprint. Dirty epochs still refresh mutable diffs.
       if (this.workingAppliedEpoch < dirtyEpoch) {
         this.workingAppliedEpoch = dirtyEpoch;
-        if (previousWorking === snapshot.working) this.localChanges.update(true);
+        if (previousWorking === snapshot.working && this.localOpen) this.localChanges.update(true);
         else if (this.selected === 'WORKTREE' && this.detailsOpen) this.details.refresh();
       }
       return true;
@@ -880,7 +859,7 @@ export class App {
     if (previousKey !== this.metadataHistoryKey()) { this.containmentCache.clear(); this.hoverContainment(null); }
     this.buildToolbar(); this.renderTrust(); this.renderOperation(); this.renderTable();
     const knownDirty = snapshot.working.files.length > 0;
-    this.localOpen = !this.repo.bare && knownDirty && this.localDecision !== false;
+    this.localOpen = !this.repo.bare && knownDirty && this.localDecision === true;
     if (!this.localOpen && this.activeWorkspaceTab === 'local') this.activeWorkspaceTab = 'history';
     this.summaries.override(repositorySummaryFromSnapshot(snapshot));
     this.renderWorkspace();
@@ -1078,7 +1057,7 @@ export class App {
 
   private selectCommit(oid: string, compare: boolean, intent: 'toggle' | 'ensure-open' = 'ensure-open'): void {
     if (!this.repo) return;
-    if (oid === 'WORKTREE') { this.showLocalCommit(); return; }
+    if (oid === 'WORKTREE') { this.setLocalOpen(true); return; }
     if (!compare && intent === 'toggle' && this.selected === oid && this.detailsOpen) { this.closeDetails(); return; }
     if (!compare) { this.inlineSide = this.table.chooseInlineSide(oid); this.details.setInlineSide(this.inlineSide); }
     this.userIntent(); this.hoverContainment(null);
@@ -1339,18 +1318,7 @@ export class App {
     });
   }
 
-  private async executeWorking(input: Omit<WorkingAction, 'repoId' | 'requestId'>): Promise<ActionResult | false> {
-    const repo = this.repo, generation = this.openGeneration;
-    if (!repo || this.actionBusy || !this.host.workingAction) { if (!this.host.workingAction) this.toast(wm('notSupported')); return false; }
-    if (!await this.actions.trust() || generation !== this.openGeneration || this.repo?.id !== repo.id) return false;
-    const action: WorkingAction = { ...input, repoId: repo.id, requestId: '' };
-    const labels = { stage: wm('stage'), unstage: wm('unstage'), discard: wm('discard'), 'delete-untracked': wm('deleteUntracked'),
-      'commit-staged': wm('commitStaged'), sync: wm('sync') };
-    const result = await this.execute(action, labels[action.kind], true);
-    if (generation === this.openGeneration && this.repo?.id === repo.id) this.renderWorkspace();
-    return result ?? false;
-  }
-  private async execute(action: GitAction | WorkingAction, label: Localizable, workingAction = false): Promise<ActionResult | null> {
+  private async execute(action: GitAction, label: Localizable): Promise<ActionResult | null> {
     if (this.actionBusy || this.repo?.id !== action.repoId) return null;
     this.actionBusy = true; const request = this.requests.begin('action'); action.requestId = request.id;
     this.buildToolbar(); this.renderWorkspace(); this.renderStatus(); this.operationbar.hidden = false;
@@ -1361,7 +1329,7 @@ export class App {
     this.cancelWrite = () => { cancel.click(); }; this.activeWrite = { id: request.id, label, kind: 'write', repoId: action.repoId, cancelScope: 'write' }; this.renderStatus();
     this.operationbar.replaceChildren(el('span', 'spinner'), el('strong', '', label), el('span', 'muted', m('operation.gitInProgress')), el('span', 'spacer'), cancel);
     let result: ActionResult | null = null;
-    try { result = workingAction ? await this.host.workingAction!(action as WorkingAction) : await this.host.action(action as GitAction); if (this.repo?.id === action.repoId) { if (result.status !== 'started') { this.taskSequence++; this.statusResult = { id: request.id, kind: 'success', message: m('operation.completed', { label }), repoId: action.repoId, at: Date.now() }; this.toast(m('operation.completed', { label })); } else if (result.sessionId) { const existing = this.sessions.get(result.sessionId); if (!existing || !['completed', 'failed'].includes(existing.status)) this.sessions.set(result.sessionId, { id: result.sessionId, repoId: action.repoId, kind: action.kind, status: 'started', exitCode: null, operation: result.operation, message: result.output }); } } }
+    try { result = await this.host.action(action); if (this.repo?.id === action.repoId) { if (result.status !== 'started') { this.taskSequence++; this.statusResult = { id: request.id, kind: 'success', message: m('operation.completed', { label }), repoId: action.repoId, at: Date.now() }; this.toast(m('operation.completed', { label })); } else if (result.sessionId) { const existing = this.sessions.get(result.sessionId); if (!existing || !['completed', 'failed'].includes(existing.status)) this.sessions.set(result.sessionId, { id: result.sessionId, repoId: action.repoId, kind: action.kind, status: 'started', exitCode: null, operation: result.operation, message: result.output }); } } }
     catch (error) { this.showError(error); }
     finally {
       request.finish(); this.actionBusy = false; this.activeWrite = null; this.cancelWrite = null; this.buildToolbar(); this.renderWorkspace(); this.renderStatus();
@@ -1428,7 +1396,7 @@ export class App {
     if (historyChanged) void this.loadHistory(true); else this.renderTable();
     if (previous && previous.mailmap !== this.settings.mailmap) { this.details.invalidate(); this.details.refresh(); }
     else this.details.updateSettings();
-    this.historyDocuments.updateSettings(); this.localChanges.update();
+    this.historyDocuments.updateSettings(); if (this.localOpen) this.localChanges.update();
     this.saveView();
   }
   private applySettings(): void {

@@ -19,6 +19,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 const OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
 const ENV_CHILD: &str = "QGITGRAPH_HOST_PARITY_ENV_CHILD";
 const PROBE_COMMAND: &str = "qgitgraph-host-probe";
@@ -36,7 +38,7 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("qgitgraph-host-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = directory.path().join("isolated home");
         let path = directory.path().join("repo with spaces 中文");
@@ -961,7 +963,7 @@ fn environment_child_assertions() {
     }
     let home = tempfile::Builder::new()
         .prefix("qgitgraph-host-env-")
-        .tempdir()
+        .tempdir_in(support::scratch())
         .unwrap();
     let mut command = Command::new(probe_executable());
     sanitize_environment(&mut command, true, true, Some(home.path()));

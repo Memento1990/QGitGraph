@@ -1,9 +1,9 @@
 import type {
   ActionResult, ArchiveQuery, ChangedFile, CommitDetail, ComparisonQuery, ConfigImport,
-  Containment, Diagnostics, DiffQuery, DiffResult, ExternalSession, GitAction, GitRef, GithubUpdateInfo,
+  Containment, Diagnostics, DiffQuery, DiffResult, ExternalSession, GitAction, GitRef,
   HistoryPage, HistoryQuery, Host, NativePerformanceData, PersistedState, Remote, RepoConfig, Repository,
   RepositoryCandidate, RepositoryDiscovery, RepositorySnapshot, RepositorySummary, Stash, StashDetail, SubmoduleInfo, TagDetail, VerificationResult,
-  VerifyQuery, WorkingAction, WorkingState, NativeTrustState, UsageBoundary, UsageEventInput, UsageStart, UsageStatus,
+  VerifyQuery, WorkingState, NativeTrustState,
 } from '../shared/protocol';
 import { defaultState } from '../shared/protocol';
 import { configurePerformance, performanceDiagnostics as perf } from '../lib/performance';
@@ -39,12 +39,7 @@ export class DesktopHost implements Host {
     const value = await this.invoke<Diagnostics>('diagnostics'); value.hostMode = 'desktop'; configurePerformance(value.performanceEnabled);
     if (value.performanceEnabled) this.collectPerformance(); return value;
   }
-  checkForUpdates() { return this.invoke<GithubUpdateInfo>('check_for_updates'); }
   getPerformanceData(clear = false) { return this.invoke<NativePerformanceData>('get_performance_data', { clear }); }
-  usageStatus() { return this.invoke<UsageStatus>('usage_status'); }
-  usageStart(input: UsageStart) { return this.invoke<UsageStatus>('usage_start', { input }); }
-  usageBoundary(boundary: UsageBoundary) { return this.invoke<UsageStatus>('usage_boundary', { boundary }); }
-  usageAppend(event: UsageEventInput) { return this.invoke<UsageStatus>('usage_append', { event }); }
   loadState() { return this.invoke<PersistedState>('load_state'); }
   saveState(value: PersistedState) { return this.invoke<void>('save_state', { value }); }
   pickRepository(purpose: 'repository' | 'directory' = 'repository') { return this.invoke<string | null>('pick_repository', { purpose }); }
@@ -65,8 +60,6 @@ export class DesktopHost implements Host {
   async windowMaximized() { const { getCurrentWindow } = await import('@tauri-apps/api/window'); return getCurrentWindow().isMaximized(); }
   discoverRepositories(path: string, depth: number, requestId?: string) { return this.invoke<RepositoryDiscovery>('discover_repositories', { path, depth, requestId }); }
   probeRepository(candidate: RepositoryCandidate, scopeRoot: string, requestId: string) { return this.invoke<RepositorySummary>('probe_repository', { candidate, scopeRoot, requestId }); }
-  workingAction(action: WorkingAction) { return this.invoke<ActionResult>('working_action', { action }); }
-  workingIndex(repoId: string, requestId: string) { return this.invoke<string>('get_working_index', { repoId, requestId }); }
   snapshot(repoId: string, requestId: string) { return this.invoke<RepositorySnapshot>('get_snapshot', { repoId, requestId }); }
   refs(repoId: string, requestId: string) { return this.invoke<GitRef[]>('get_refs', { repoId, requestId }); }
   history(query: HistoryQuery) { return this.invoke<HistoryPage>('get_history', { query }); }
@@ -106,7 +99,6 @@ export class DesktopHost implements Host {
 class BrowserHost implements Host {
   private state = defaultState();
   diagnostics(): Promise<Diagnostics> { return Promise.resolve({ appVersion: '0.3.0', gitVersion: null, gitPath: null, platform: 'browser · desktop host required', hostMode: 'browser' }); }
-  checkForUpdates(): Promise<GithubUpdateInfo> { return Promise.resolve({ status: 'unsupported', currentVersion: '0.3.0', latestVersion: null, releaseTag: null, releaseUrl: null, publishedAt: null, releaseNotes: null, notesTruncated: false }); }
   loadState() { return Promise.resolve(structuredClone(this.state)); }
   saveState(value: PersistedState) { this.state = structuredClone(value); return Promise.resolve(); }
   protected unavailable(): never { throw { code: 'DESKTOP_REQUIRED', message: 'Open the QGitGraph desktop application to access local Git repositories. The browser preview cannot read your filesystem.' }; }
@@ -147,6 +139,5 @@ class BrowserHost implements Host {
 
 export async function createHost(): Promise<Host> {
   if ('__TAURI_INTERNALS__' in window) return new DesktopHost();
-  if (import.meta.env.DEV && new URLSearchParams(location.search).has('demo')) { const { DemoHost } = await import('./demo'); return new DemoHost(); }
   return new BrowserHost();
 }

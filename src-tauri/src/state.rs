@@ -80,7 +80,6 @@ struct ProbeSelection {
 
 pub struct AppState {
     pub git: GitService,
-    pub updates: crate::updates::UpdateService,
     pub repositories: Arc<Mutex<HashMap<String, Repository>>>,
     pub persisted: Arc<Mutex<PersistedState>>,
     pub(crate) discovery: crate::discovery::DiscoveryService,
@@ -249,7 +248,6 @@ impl AppState {
         git.set_trust_policy(trust_rules.clone());
         Self {
             git,
-            updates: crate::updates::UpdateService::new(),
             state_file,
             profile_directory: directory,
             warnings: Arc::new(Mutex::new(warnings)),
@@ -1630,7 +1628,7 @@ mod tests {
     #[tokio::test]
     async fn native_strict_appstate_open_snapshot_history_and_submodules_are_readable_without_trust(
     ) {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = tempfile::tempdir_in(crate::sandbox::scratch()).unwrap();
         let home = fixture.path().join("home");
         let parent = fixture.path().join("parent");
         let source = fixture.path().join("module-source");
@@ -1880,7 +1878,7 @@ mod tests {
     async fn probe_fixture(
         bare: bool,
     ) -> (tempfile::TempDir, AppState, RepositoryCandidate, String) {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(crate::sandbox::scratch()).unwrap();
         let home = directory.path().join("home");
         let scope = directory.path().join("scope");
         let root = scope.join("repository 中文 with spaces");
@@ -2976,7 +2974,7 @@ mod tests {
     }
     #[tokio::test]
     async fn open_canonicalizes_selected_subdirectories_and_preserves_authoritative_trust() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(crate::sandbox::scratch()).unwrap();
         let home = directory.path().join("home");
         let root = directory.path().join("repository with spaces 中文");
         let subdirectory = root.join("nested/directory");
@@ -3133,7 +3131,7 @@ mod tests {
     }
     #[tokio::test]
     async fn bare_open_does_not_require_a_worktree_root() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(crate::sandbox::scratch()).unwrap();
         let home = directory.path().join("home");
         let root = directory.path().join("bare repository.git");
         std::fs::create_dir(&home).unwrap();
@@ -3463,7 +3461,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocked_actual_watcher_worker_cannot_commit_after_deactivate_or_new_open() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = tempfile::tempdir_in(crate::sandbox::scratch()).unwrap();
         let home = directory.path().join("home");
         let root = directory.path().join("repository");
         std::fs::create_dir(&home).unwrap();

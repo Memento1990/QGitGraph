@@ -242,6 +242,21 @@ describe('active repository reads, unknown state and generation guards', () => {
 });
 
 describe('history paging, query and intent', () => {
+  it('history parity: restores the loaded depth, not speculative extra pages, and survives an interrupted return', async () => {
+    const state = defaultState(); state.settings.initialLoad = 10; state.settings.loadMore = 10;
+    const { controller: c, methods } = fixture(state); await c.init();
+    const commits = Array.from({ length: 100 }, (_, index) => commit(index.toString(16).padStart(40, '0')));
+    methods.history.mockImplementation(async query => ({ commits: commits.slice(query.offset, query.offset + query.limit), hasMore: query.offset + query.limit < commits.length }));
+    await c.openRepository(A); expect(methods.history).toHaveBeenCalledOnce(); await c.loadMore(); await c.loadMore();
+    c.select(commits[25].oid); c.saveView({ scrollTop: 81, scrollLeft: 17 }); await c.openRepository(B);
+    const gate = deferred<HistoryPage>(); methods.history.mockReturnValueOnce(gate.promise); const returning = c.openRepository(A); await settle();
+    await c.openRepository(B); gate.resolve({ commits: [], hasMore: false }); await returning;
+    expect.soft(c.state.value.views[repository(A).id].selected).toBe(commits[25].oid);
+    methods.history.mockClear(); await c.openRepository(A);
+    expect(c.history.commits).toHaveLength(30); expect(c.history.selected).toBe(commits[25].oid);
+    expect(methods.history.mock.calls.map(([query]) => query.offset)).toEqual([0, 10, 20]);
+  });
+
   it('uses native offsets while deduplicating overlapping pages', async () => {
     const { controller: c, methods } = fixture();
     methods.history.mockResolvedValueOnce({ commits: [commit(oid('a'))], hasMore: true })

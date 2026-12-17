@@ -223,41 +223,6 @@ pub struct GitAction {
     pub clean_preview_token: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WorkingFileTarget {
-    pub path: String,
-    pub old_path: Option<String>,
-    pub status: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WorkingAction {
-    pub repo_id: String,
-    pub request_id: String,
-    pub kind: String,
-    pub files: Option<Vec<WorkingFileTarget>>,
-    pub message: Option<String>,
-    pub confirmation: Option<String>,
-    // Absent is not the same confirmation as explicitly observing unborn HEAD.
-    #[serde(default, deserialize_with = "present_nullable_head")]
-    pub expected_head: Option<Option<String>>,
-    pub expected_index: Option<String>,
-    pub pull_mode: Option<String>,
-    pub no_fast_forward: Option<bool>,
-    pub sign: Option<bool>,
-}
-
-fn present_nullable_head<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(Some)
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionResult {

@@ -1,11 +1,11 @@
 import { shallowReactive } from 'vue';
-import type { AppError, AppSettings, ChangedFile, Commit, CommitDetail, Host, Repository, ReviewTarget } from '../shared/protocol';
+import type { AppError, AppSettings, ChangedFile, Commit, CommitDetail, Host, Repository, ReviewTarget, ViewState } from '../shared/protocol';
 import { cacheableDiff, detailBytes, immutableSelection } from '../lib/diff';
 import { isImmutableOid, LruCache } from '../lib/format';
 import { Requests, type StateStore } from '../lib/state';
 import {
   controllerError, controllerErrorStatus, createDiffController,
-  type DiffControllerHooks, type DiffOpen, type DiffStatus, type RepositoryGeneration,
+  type DiffControllerHooks, type DiffOpen, type DiffPosition, type DiffStatus, type RepositoryGeneration,
 } from './diff';
 
 export type HistorySelection = { kind: 'commit'; oid: string; parent?: string } | { kind: 'compare'; base: string | null; target: string };
@@ -20,7 +20,7 @@ export interface HistoryControllerState {
   selection: HistorySelection | null; selected: string | null; status: DiffStatus;
   detail: CommitDetail | null; files: readonly ChangedFile[]; selectedPath: string | null; error: AppError | null;
   documents: readonly HistoryDocument[]; activeDocument: string | null; review: HistoryReview;
-  fullMessage: boolean; fileFilter: string; filesScrollTop: number; filesScrollLeft: number; metadataScrollTop: number;
+  fullMessage: boolean; fileFilter: string; collapsed: string[]; filesScrollTop: number; filesScrollLeft: number; metadataScrollTop: number;
 }
 export interface HistoryControllerHooks {
   store?: StateStore; stateStore?: StateStore;
@@ -35,7 +35,7 @@ export interface WorkingDiffOpen {
   file: ChangedFile; group: string; base: string | null; target: string; staged?: boolean;
 }
 export interface HistorySelect { oid: string; base?: string | null; parent?: string }
-interface InspectorReading { fullMessage: boolean; fileFilter: string; filesScrollTop: number; filesScrollLeft: number; metadataScrollTop: number; selectedPath: string | null }
+interface InspectorReading { fullMessage: boolean; fileFilter: string; collapsed: string[]; filesScrollTop: number; filesScrollLeft: number; metadataScrollTop: number; selectedPath: string | null }
 const emptyReview = (): HistoryReview => ({ key: null, active: false, available: false, reviewed: new Set() });
 const selectionKey = (selection: HistorySelection): string => JSON.stringify(selection);
 const immutableCommit = (selection: HistorySelection): boolean => selection.kind === 'commit' && immutableSelection(selection);
@@ -52,7 +52,7 @@ function freezeDetail(detail: CommitDetail): CommitDetail {
 export function createHistoryController(host: Host, hooks: HistoryControllerHooks = {}) {
   const state = shallowReactive<HistoryControllerState>({
     repository: null, generation: 0, selection: null, selected: null, status: 'idle', detail: null, files: [], selectedPath: null, error: null,
-    documents: [], activeDocument: null, review: emptyReview(), fullMessage: false, fileFilter: '', filesScrollTop: 0, filesScrollLeft: 0, metadataScrollTop: 0,
+    documents: [], activeDocument: null, review: emptyReview(), fullMessage: false, fileFilter: '', collapsed: [], filesScrollTop: 0, filesScrollLeft: 0, metadataScrollTop: 0,
   });
   const store = hooks.store ?? hooks.stateStore;
   const requests = new Requests(id => typeof host.cancel === 'function' ? host.cancel(id) : Promise.resolve());
@@ -86,11 +86,20 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
     const expected = document.selection, target = expected.kind === 'commit' ? expected.oid : expected.target;
     const base = expected.kind === 'commit' ? expected.parent ?? null : expected.base;
     if (selection.target !== target || selection.base !== base) return;
-    const key = reviewKey(expected);
-    if (!key || !reviewTarget(expected) || !store.isReviewActive(key, repository.id)) return;
-    store.touchReview(key, repository.id);
-    if (!store.reviewed(key, repository.id).has(selection.path)) store.review(key, repository.id, selection.path, true);
-    syncReview();
+    if (reviewKey(expected) === state.review.key) markRead(selection.path);
+  }
+  function markRead(path: string): void {
+    const { repository, review } = state;
+    if (!store || !repository || !review.active || !review.key || !reviewTarget(state.selection) || !store.isReviewActive(review.key, repository.id)) return;
+    if (review.reviewed.has(path)) store.touchReview(review.key, repository.id);
+    else { store.review(review.key, repository.id, path, true); syncReview(); }
+  }
+  async function openEditor(file: ChangedFile): Promise<void> {
+    const { repository, review } = state, version = epoch;
+    if (!repository?.trusted || !state.files.includes(file)) return;
+    try { await host.openEditor(repository.id, file.path); }
+    catch (error) { if (epoch === version) report(controllerError(error)); return; }
+    if (epoch === version && review === state.review) markRead(file.path);
   }
   const diff = createDiffController(host, { ...hooks.diff,
     mode: hooks.settings?.().diffView ?? hooks.diff?.mode,
@@ -98,12 +107,12 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
   });
   function remember(): void {
     if (!state.repository || !state.selection || state.status !== 'ready') return;
-    inspectorReadings.set(JSON.stringify([state.repository.id, selectionKey(state.selection)]), { fullMessage: state.fullMessage, fileFilter: state.fileFilter,
+    inspectorReadings.set(JSON.stringify([state.repository.id, selectionKey(state.selection)]), { fullMessage: state.fullMessage, fileFilter: state.fileFilter, collapsed: state.collapsed,
       filesScrollTop: state.filesScrollTop, filesScrollLeft: state.filesScrollLeft, metadataScrollTop: state.metadataScrollTop, selectedPath: state.selectedPath });
   }
   function resetReading(selection: HistorySelection): void {
     const saved = inspectorReadings.get(JSON.stringify([state.repository?.id, selectionKey(selection)]));
-    state.fullMessage = saved?.fullMessage ?? false; state.fileFilter = saved?.fileFilter ?? '';
+    state.fullMessage = saved?.fullMessage ?? false; state.fileFilter = saved?.fileFilter ?? ''; state.collapsed = saved?.collapsed ?? [];
     state.filesScrollTop = saved?.filesScrollTop ?? 0; state.filesScrollLeft = saved?.filesScrollLeft ?? 0; state.metadataScrollTop = saved?.metadataScrollTop ?? 0;
     state.selectedPath = saved?.selectedPath ?? null;
   }
@@ -113,7 +122,7 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
   function setRepository(repository: Repository | null, generation: RepositoryGeneration): void {
     if (disposed) return;
     if (state.repository?.id === repository?.id && state.generation === generation) { state.repository = repository; diff.setRepository(repository, generation); return; }
-    remember(); epoch++; requests.cancelAll(); pending = null; details.clear(); comparisons.clear();
+    cancelRestore(); remember(); epoch++; requests.cancelAll(); pending = null; details.clear(); comparisons.clear();
     state.repository = repository; state.generation = generation; state.selection = null; state.selected = null; state.status = 'idle'; state.detail = null;
     state.files = []; state.selectedPath = null; state.documents = []; state.activeDocument = null; state.error = null; state.review = emptyReview();
     diff.setRepository(repository, generation);
@@ -124,7 +133,7 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
       if (!disposed) { state.status = 'blocked'; state.error = { code: 'NO_REPOSITORY', message: 'Select a repository before inspecting a commit.' }; report(state.error); }
       return;
     }
-    remember(); epoch++; requests.cancelAll(); diff.clear(); state.activeDocument = null;
+    cancelRestore(); remember(); epoch++; requests.cancelAll(); diff.clear(); state.activeDocument = null;
     state.selection = Object.freeze({ ...selection }); state.selected = selection.kind === 'commit' ? selection.oid : selection.target;
     state.detail = null; state.files = []; state.error = null; state.status = 'loading'; resetReading(selection); syncReview();
     const version = epoch, generation = state.generation, request = requests.begin('detail');
@@ -186,7 +195,7 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
       encoding: hooks.settings?.().encoding ?? 'utf-8' };
   }
   function validDocument(document: HistoryDocument): boolean { return Boolean(state.repository && document.repositoryId === state.repository.id && document.generation === state.generation); }
-  async function activateDocument(id: string): Promise<void> {
+  async function activateDocument(id: string, restore?: DiffPosition): Promise<void> {
     const document = state.documents.find(item => item.id === id);
     if (!document || !validDocument(document) || disposed) return;
     remember(); epoch++; requests.cancelAll(); pending = null;
@@ -195,9 +204,9 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
     state.detail = document.detail; state.files = document.files; state.selectedPath = document.file.path; state.status = 'ready'; state.error = null; syncReview();
     const index = document.files.findIndex(file => file.path === document.file.path);
     diff.setNavigation({ fileIndex: index, fileCount: document.files.length, move: moveFile });
-    await diff.open(documentQuery(document));
+    await diff.open(documentQuery(document), false, restore);
   }
-  async function openFile(value: ChangedFile | string): Promise<void> {
+  async function openFile(value: ChangedFile | string, restore?: DiffPosition): Promise<void> {
     const path = typeof value === 'string' ? value : value.path, file = state.files.find(item => item.path === path);
     const selection = state.selection, repository = state.repository;
     if (disposed || !repository || !selection || !file || state.status !== 'ready') return;
@@ -213,9 +222,41 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
         files: state.files, detail: state.detail, subject: state.detail?.commit.subject ?? '', used: ++used, pinned: false });
       state.documents = [...documents, document]; hooks.onOpenFile?.(document);
     }
-    state.selectedPath = file.path; await activateDocument(id);
+    state.selectedPath = file.path; await activateDocument(id, restore);
   }
-  function activateGraph(): void { state.activeDocument = null; diff.clear(); }
+  function captureView(inlineSide: 'above' | 'below', showDocument: boolean): Pick<ViewState, 'detail' | 'filter' | 'collapsed'> {
+    if (restoringView) return { detail: restoringView.detail, filter: restoringView.filter, collapsed: restoringView.collapsed };
+    const selection = reviewTarget(state.selection);
+    if (!selection) return { detail: undefined, filter: {} };
+    const filter: Record<string, string> = {};
+    if (state.fileFilter) filter.fileFilter = state.fileFilter;
+    if (showDocument && state.activeDocument && diff.state.historical) {
+      const reading = diff.state.reading;
+      filter.diffMode = reading.mode; filter.diffScrollTop = String(reading.scrollTop); filter.diffScrollLeft = String(reading.scrollLeft);
+    }
+    return { filter, collapsed: state.collapsed, detail: { selection, path: state.selectedPath ?? undefined, scrollTop: state.metadataScrollTop,
+      filesScrollTop: state.filesScrollTop, filesScrollLeft: state.filesScrollLeft, fullMessage: state.fullMessage, inlineSide } };
+  }
+  let restoringView: ViewState | undefined;
+  function cancelRestore(): void { restoringView = undefined; }
+  async function restoreView(view: ViewState): Promise<void> {
+    const detail = view.detail, selection = detail?.selection;
+    if (!detail || !selection || selection.kind === 'working' || !immutableSelection(selection)) return;
+    const loading = selection.kind === 'compare' ? compare(selection.base!, selection.target!) : select({ oid: selection.oid!, parent: selection.parent });
+    const version = epoch; restoringView = view; await loading;
+    if (version !== epoch || restoringView !== view || state.status !== 'ready') return;
+    cancelRestore();
+    const filter = view.filter ?? {}, offset = (value?: string) => Math.max(0, Math.min(1e9, Number(value) || 0));
+    state.metadataScrollTop = detail.scrollTop ?? 0; state.filesScrollTop = detail.filesScrollTop ?? offset(filter.filesScrollTop);
+    state.filesScrollLeft = detail.filesScrollLeft ?? 0; state.fullMessage = Boolean(detail.fullMessage); state.fileFilter = filter.fileFilter ?? ''; state.collapsed = view.collapsed ?? [];
+    state.selectedPath = detail.path && state.files.some(file => file.path === detail.path) ? detail.path : null;
+    const mode = filter.diffMode;
+    if (state.selectedPath && (mode === 'split' || mode === 'unified' || mode === 'old' || mode === 'new' || mode === 'diff')) {
+      await openFile(state.selectedPath, { mode: mode === 'diff' ? hooks.settings?.().diffView ?? 'unified' : mode,
+        scrollTop: offset(filter.diffScrollTop), scrollLeft: offset(filter.diffScrollLeft) });
+    }
+  }
+  function activateGraph(): void { cancelRestore(); state.activeDocument = null; diff.clear(); }
   function closeDocument(id: string): Promise<void> {
     const active = state.activeDocument === id; state.documents = state.documents.filter(document => document.id !== id);
     if (!active) return Promise.resolve();
@@ -233,16 +274,22 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
     await openFile(file); if (edge) await diff.navigateChange(direction, edge); return true;
   }
   async function openWorking(query: WorkingDiffOpen): Promise<void> {
-    state.activeDocument = null;
+    cancelRestore(); state.activeDocument = null;
     diff.setNavigation(null);
     await diff.open({ ...query, path: query.file.path, oldPath: query.file.oldPath ?? undefined, historical: false, encoding: hooks.settings?.().encoding ?? 'utf-8' });
+  }
+  async function resumeReview(selection: ReviewTarget): Promise<void> {
+    if (!immutableSelection(selection)) return;
+    const loading = selection.kind === 'compare' ? compare(selection.base!, selection.target!) : select({ oid: selection.oid!, parent: selection.parent });
+    const version = epoch; await loading;
+    if (version === epoch && state.status === 'ready') startReview();
   }
   function startReview(): boolean {
     const repository = state.repository, target = reviewTarget(state.selection), key = reviewKey(state.selection);
     if (!store || !repository || !target || !key || state.status !== 'ready') return false;
     const started = Boolean(store.startReview(key, repository.id, target)); syncReview();
     // The explicit start may mark only an already successfully loaded matching historical document.
-    if (started && diff.state.status === 'ready' && diff.state.selection) markLoaded(diff.state.selection);
+    if (started && diff.readable() && diff.state.selection) markLoaded(diff.state.selection);
     return started;
   }
   function stopReview(): void { if (store && state.repository && state.review.key) store.endReview(state.review.key, state.repository.id); syncReview(); }
@@ -251,16 +298,16 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
     // Checks require a successful patch for this exact file; unchecking an existing mark is always safe.
     if (checked) {
       const document = state.documents.find(item => item.id === state.activeDocument), selection = diff.state.selection;
-      if (diff.state.status !== 'ready' || !document || !selection?.historical || !validDocument(document) || document.file.path !== path || selection.path !== path || selectionKey(document.selection) !== selectionKey(state.selection!)) return false;
+      if (!diff.readable() || !document || !selection?.historical || !validDocument(document) || document.file.path !== path || selection.path !== path || selectionKey(document.selection) !== selectionKey(state.selection!)) return false;
       const target = document.selection.kind === 'commit' ? document.selection.oid : document.selection.target;
       const base = document.selection.kind === 'commit' ? document.selection.parent ?? null : document.selection.base;
       if (selection.target !== target || selection.base !== base) return false;
     }
     store.review(state.review.key, state.repository.id, path, checked); syncReview(); return true;
   }
-  function updateReading(value: Partial<InspectorReading>): void { Object.assign(state, value); remember(); }
+  function updateReading(value: Partial<InspectorReading>): void { Object.assign(state, value); }
   function cancel(): void {
-    epoch++; requests.cancelAll(); pending = null;
+    cancelRestore(); epoch++; requests.cancelAll(); pending = null;
     if (state.status === 'loading') { state.status = 'cancelled'; state.error = { code: 'CANCELLED', message: 'Commit read cancelled.' }; state.detail = null; state.files = []; syncReview(); }
   }
   function clear(): void {
@@ -270,7 +317,7 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
   function dispose(): void { if (disposed) return; clear(); state.documents = []; invalidate(); inspectorReadings.clear(); diff.dispose(); disposed = true; }
   return {
     state, diff, setRepository, select, compare, selectParent, openFile, openDocument: openFile, activateDocument, closeDocument, pinDocument, activateGraph,
-    openWorking, moveFile, startReview, stopReview, markReviewed, syncReview, updateReading, cancel, clear, invalidate,
+    openWorking, openEditor, captureView, restoreView, cancelRestore, moveFile, startReview, resumeReview, stopReview, markReviewed, syncReview, updateReading, cancel, clear, invalidate,
     retry: () => state.selection ? runLoad(state.selection, true) : Promise.resolve(), dispose,
     get cacheInfo() { return { details: details.size, detailBytes: details.bytes, comparisons: comparisons.size, documents: state.documents.length }; },
   };

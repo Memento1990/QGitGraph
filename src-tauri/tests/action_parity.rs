@@ -15,6 +15,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 const REQUEST: &str = "action-parity";
 const TRACKED: &str = "tracked 中文.txt";
 
@@ -33,7 +35,7 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("qgitgraph-action-parity-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = directory.path().join("isolated 家目录");
         let path = directory.path().join("worktree 空 格");

@@ -65,7 +65,7 @@
 .repository-tree-row-status[data-status='changed'] { color: var(--accent); }
 .repository-tree-row-status[data-status='error'] { color: var(--danger); }
 .repository-tree-row-status[data-status='stale'], .repository-tree-row-status[data-status='untrusted'] { color: var(--warning); }
-.repository-tree-actions { display: flex; justify-content: flex-end; align-items: center; flex: 0 0 96px; width: 96px; height: 24px; }
+.repository-tree-actions { display: flex; justify-content: flex-end; align-items: center; flex: 0 0 48px; width: 48px; height: 24px; }
 .repository-tree-actions > .repository-tree-action { display: inline-flex; justify-content: center; align-items: center; box-sizing: border-box; flex: 0 0 24px; width: 24px; min-width: 24px; height: 24px; min-height: 24px; margin: 0; padding: 3px; border-color: transparent; background: transparent; color: var(--text-muted); opacity: 1; }
 .repository-tree-action > .icon { width: 14px; height: 14px; }
 .repository-tree-branch.button:hover, .repository-tree-action.button:hover { background: var(--surface-active); color: var(--text); }

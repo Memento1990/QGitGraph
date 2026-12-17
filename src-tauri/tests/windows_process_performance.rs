@@ -7,6 +7,8 @@ use qgitgraph_lib::{git::GitService, model::Repository};
 use std::{fs, path::PathBuf, time::Instant};
 use tempfile::TempDir;
 
+mod support;
+
 struct Fixture {
     _directory: TempDir,
     service: GitService,
@@ -18,7 +20,7 @@ impl Fixture {
     fn new() -> Self {
         let directory = tempfile::Builder::new()
             .prefix("qgitgraph-native-process-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = directory.path().join("isolated home 中文");
         let cwd = directory.path().join("working directory 中文 & spaces");

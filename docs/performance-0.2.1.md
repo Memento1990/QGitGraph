@@ -14,7 +14,7 @@
 
 ## 第一轮只读预检（不是统计基准）
 
-`artifacts/performance-preflight-01/test-report.json`：1,210个可达提交，3,675个跟踪文件，178个引用。`GIT_OPTIONAL_LOCKS=0`、禁止交互，不运行网络/写操作，不改safe.directory或信任。
+`artifacts/reports/history/performance-preflight-01/test-report.json`：1,210个可达提交，3,675个跟踪文件，178个引用。`GIT_OPTIONAL_LOCKS=0`、禁止交互，不运行网络/写操作，不改safe.directory或信任。
 
 | Windows Git只读操作 | 单次实测 | 说明 |
 |---|---:|---|
@@ -46,7 +46,7 @@
 
 ## 原生计时基线
 
-仅增加计时、算法未变的0.2.0程序已单独冻结：`artifacts/performance-0.2.1/instrumented-baseline-product/qgitgraph.exe`，8,678,400字节，SHA-256 `6aaad42cae4aca543f0525688e360431aad800d956b4e0966155be07730c4d23`。对应关键源码和构建日志保留，不覆盖正式0.2.0。
+仅增加计时、算法未变的0.2.0程序已单独冻结：`artifacts/reports/history/performance-0.2.1/instrumented-baseline-product/qgitgraph.exe`，8,678,400字节，SHA-256 `6aaad42cae4aca543f0525688e360431aad800d956b4e0966155be07730c4d23`。对应关键源码和构建日志保留，不覆盖正式0.2.0。
 
 `native-baseline-01`首个冷提交已实际观察到17次Git（详情8次、首个文件Diff9次）：文件列表约5.26秒、Diff绘制机会约9.94秒。每次Git的`resume`阶段约130–175ms（全系统线程快照），明显高于spawn约8–40ms及Job绑定通常数毫秒。这里只是首样本与阶段归因，完整20样本统计完成后再汇总。
 
@@ -125,7 +125,7 @@
 
 `upgrade-final`实际完成0.2.0→0.2.1原目录升级：注册表保持原HKCU key与`<用户选择的安装目录>`，839个安装文件、836项notice/source ownership逐文件及5份MPL原档案校验通过，无测试probe。最终安装exe SHA为`256648cb…58e55b`，与parity/性能/资源测量程序一致。
 
-旧窗口PID+精确创建时间+exe路径及唯一Tauri Window匹配后仅发送WM_CLOSE，正常退出，不force/kill。完整旧安装和用户配置字节备份在仅本地`artifacts/performance-0.2.1/upgrade-final/`；从关闭前、关闭后、安装前、安装后到最后，state SHA始终`<本地state指纹，未公开>`，未改trust/偏好/recents，未自动restore或降级。
+旧窗口PID+精确创建时间+exe路径及唯一Tauri Window匹配后仅发送WM_CLOSE，正常退出，不force/kill。仅本地保留的旧安装备份位于 `artifacts/backups/upgrades/performance-0.2.1/old-installation/`，配置快照位于 `artifacts/reports/history/performance-0.2.1/upgrade-final/`；从关闭前、关闭后、安装前、安装后到最后，state SHA始终`<本地state指纹，未公开>`，未改trust/偏好/recents，未自动restore或降级。
 
 实际已安装路径另以独立profile只读启动验收：`installed-upgraded-smoke`52个测量完成，前后项目摘要一致、清理0，仅原生取消ack明确Blocked。真实用户state指纹仍与升级前一致，测试没有覆盖它。Installer门禁的证据严格标明**已有用户安装升级**，不冒充全新安装/卸载或干净VM验证；原安装不被测试卸载器删除。启动后的自然视图持久化与安装期间字节保持是不同阶段，各自留证。
 

@@ -1,4 +1,4 @@
-import type { AppSettings, ChangedFile, DiffQuery, Repository, WorkingFileTarget, WorkingState } from '../shared/protocol';
+import type { AppSettings, ChangedFile, DiffQuery, Repository, WorkingState } from '../shared/protocol';
 
 export type LocalChangesPosition = 'workspace' | 'sidebar';
 export type LocalChangeGroup = 'staged' | 'unstaged' | 'untracked';
@@ -8,7 +8,6 @@ export const LOCAL_CHANGE_GROUPS = ['staged', 'unstaged', 'untracked'] as const;
 export const LOCAL_FILE_HEIGHT = 27;
 export const LOCAL_GROUP_HEIGHT = 28;
 export const LOCAL_VIRTUAL_THRESHOLD = 200;
-export const LOCAL_DRAFT_LIMIT = 65_536;
 
 export function localChangeKey(group: LocalChangeGroup, path: string): string { return JSON.stringify([group, path]); }
 export function isUntrackedFile(file: Pick<ChangedFile, 'status'>): boolean { return file.status.startsWith('?'); }
@@ -32,23 +31,21 @@ export function localFileStatus(entry: LocalChangeEntry): string {
   return (status.length > 1 ? status[entry.group === 'staged' ? 0 : 1] : status)?.replace(/[. ]/, '') || 'M';
 }
 
-/** Explicit literal paths only. No empty-files/all sentinel and no caller-owned objects escape. */
-export function localFileTargets(entries: readonly LocalChangeEntry[]): WorkingFileTarget[] {
-  const seen = new Set<string>();
-  return entries.flatMap(({ file }) => {
-    if (seen.has(file.path)) return [];
-    seen.add(file.path);
-    return [{ path: file.path, ...(file.oldPath ? { oldPath: file.oldPath } : {}), status: file.status }];
-  });
+function localOldPath(entry: LocalChangeEntry): string | undefined {
+  return /[RC]/.test(localFileStatus(entry)) ? entry.file.oldPath ?? undefined : undefined;
+}
+export function localFileLabel(entry: LocalChangeEntry): string {
+  const oldPath = localOldPath(entry);
+  return oldPath && oldPath !== entry.file.path ? `${oldPath} → ${entry.file.path}` : entry.file.path;
 }
 
 /** Renames in the index must not make an unstaged content read look up the pre-rename index path. */
 export function localDiffQuery(repo: Repository, entry: LocalChangeEntry, settings: Pick<AppSettings, 'encoding'>, requestId = ''): DiffQuery {
   const staged = entry.group === 'staged';
-  const renamedOnThisSide = /[RC]/.test(localFileStatus(entry));
+  const oldPath = localOldPath(entry);
   return {
     repoId: repo.id, requestId, path: entry.file.path,
-    ...(entry.file.oldPath && renamedOnThisSide ? { oldPath: entry.file.oldPath } : {}),
+    ...(oldPath ? { oldPath } : {}),
     base: staged ? repo.head : entry.group === 'untracked' ? 'ROOT' : 'INDEX',
     target: staged ? 'INDEX' : 'WORKTREE', staged, context: 3, encoding: settings.encoding,
   };
@@ -84,29 +81,4 @@ export function localChangesWindow(rows: readonly LocalChangeLayoutRow[], scroll
     return low;
   };
   return { first: Math.max(0, locate(offset) - overscan), last: Math.min(rows.length, locate(bottom) + overscan + 1) };
-}
-
-export interface LocalChangeDraft { message: string; start: number; end: number; direction: 'forward' | 'backward' | 'none'; scrollTop: number; scrollLeft?: number }
-/** Component-lifetime memory only: bounded by repository count and total UTF-16 characters; never persisted. */
-export class LocalChangeDrafts {
-  private readonly drafts = new Map<string, LocalChangeDraft>();
-  private characters = 0;
-  constructor(private readonly capacity = 20, private readonly budget = 512 * 1024) {}
-  get size(): number { return this.drafts.size; }
-  get length(): number { return this.characters; }
-  get(repoId: string): LocalChangeDraft | undefined {
-    const value = this.drafts.get(repoId);
-    if (!value) return undefined;
-    this.drafts.delete(repoId); this.drafts.set(repoId, value); return { ...value };
-  }
-  set(repoId: string, value: LocalChangeDraft): void {
-    this.delete(repoId);
-    if (!value.message || this.capacity <= 0 || this.budget <= 0) return;
-    const message = value.message.slice(0, Math.min(LOCAL_DRAFT_LIMIT, this.budget));
-    const start = Math.max(0, Math.min(message.length, value.start)), end = Math.max(start, Math.min(message.length, value.end));
-    this.drafts.set(repoId, { message, start, end, direction: value.direction, scrollTop: Math.max(0, value.scrollTop), scrollLeft: Math.max(0, value.scrollLeft ?? 0) }); this.characters += message.length;
-    while (this.drafts.size > this.capacity || this.characters > this.budget) this.delete(this.drafts.keys().next().value!);
-  }
-  delete(repoId: string): void { const value = this.drafts.get(repoId); if (value) { this.characters -= value.message.length; this.drafts.delete(repoId); } }
-  clear(): void { this.drafts.clear(); this.characters = 0; }
 }

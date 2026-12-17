@@ -103,7 +103,7 @@ pub(crate) fn dialog_title(state: &crate::state::AppState, title: DialogTitle) -
 
 pub fn defaults() -> Value {
     json!({
-        "theme":"dark","language":"system","detailPosition":"right","localChangesPosition":"middle","diffView":"unified","graphStyle":"curved",
+        "theme":"dark","language":"system","detailPosition":"inline","localChangesPosition":"middle","diffView":"unified","graphStyle":"curved",
         "dateFormat":"local","dateSource":"author","pageSize":300,"initialLoad":300,"loadMore":100,
         "order":"date","rowHeight":28,"fontSize":13,
         "graphColors":["#80b8e5","#d4a5d9","#9bc487","#d9b678","#74c2bd","#e09696","#9caced","#c4c787"],

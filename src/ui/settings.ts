@@ -8,7 +8,6 @@ import { label, labels, m, type SettingLabelKey } from '../i18n/settings';
 import { m as common } from '../i18n/common';
 import { ACTION_GROUPS, ACTION_LABELS } from './actions';
 import { button, checkbox, confirmDialog, disposeBindings, el, field, formDialog, input, select, setAttribute, setText } from './dom';
-import { UpdateCheck } from './updates';
 
 interface SettingSpec { key: SettingLabelKey; kind: 'select' | 'number' | 'text' | 'checkbox' | 'json'; choices?: readonly string[]; labels?: Localizable[]; hint?: Localizable; min?: number; max?: number }
 const check = (key: SettingLabelKey, hint?: Localizable): SettingSpec => ({ key, hint, kind: 'checkbox' });
@@ -82,7 +81,6 @@ export async function showSettings(host: Host, store: StateStore, repo: Reposito
   let generation = 0; let saving = 0; let disposed = false; let persistTimer: ReturnType<typeof setTimeout> | undefined;
   const dirty = new Map<string, number>(); const invalid = new Map<string, Localizable>(); const raw = new Map<string, string>(); const awaiting = new Set<string>();
   let active = 0;
-  const updates = new UpdateCheck(host, diagnostics?.appVersion);
   const tabs = el('nav', 'settings-tabs'); tabs.setAttribute('role', 'tablist'); setAttribute(tabs, 'aria-label', m('sections')); tabs.setAttribute('aria-orientation', 'vertical');
   const panel = el('div', 'settings-panel'); panel.setAttribute('role', 'tabpanel'); panel.id = 'settings-panel';
   const error = el('div', 'form-error'); error.hidden = true; error.setAttribute('role', 'alert');
@@ -200,9 +198,9 @@ export async function showSettings(host: Host, store: StateStore, repo: Reposito
       const details = el('dl', 'about-details');
       const entries: [Localizable, Localizable, boolean?][] = [[m('appVersion'), diagnostics?.appVersion ?? common('unknown')], [m('gitVersion'), diagnostics?.gitVersion ?? common('unavailable')], [m('gitPathLabel'), diagnostics?.gitPath ?? common('unavailable')], [m('platform'), diagnostics?.platform ?? common('unknown')], [m('configDirectory'), diagnostics?.configDirectory ?? common('hostDependent'), true]];
       for (const [name, value, configDirectory] of entries) { const item = el('dd', 'mono', value); if (configDirectory) item.dataset.configDirectory = ''; details.append(el('dt', '', name), item); }
-      panel.append(details, updates.element);
+      panel.append(details);
       for (const warning of diagnostics?.warnings ?? []) panel.append(el('p', 'muted', warning));
-      panel.append(el('h4', '', m('localDefault')), el('p', '', m('localDescription')), el('p', '', m('privacyDescription')), el('p', '', m('updatePrivacy')), el('h4', '', m('stored')), el('p', '', m('storedDescription')), el('h4', '', m('sharing')), el('p', '', m('sharingDescription')));
+      panel.append(el('h4', '', m('localDefault')), el('p', '', m('localDescription')), el('p', '', m('privacyDescription')), el('h4', '', m('stored')), el('p', '', m('storedDescription')), el('h4', '', m('sharing')), el('p', '', m('sharingDescription')));
     }
     feedback();
   }
@@ -257,7 +255,7 @@ export async function showSettings(host: Host, store: StateStore, repo: Reposito
     if ((dirty.size || store.dirty) && !await save()) {
       if (!await confirmDialog(m('closeTitle'), m('closeDescription'), m('closeAnyway'))) return;
     }
-    disposed = true; updates.dispose(); disposeBindings(dialog); clearTimeout(persistTimer); dialog.close(); dialog.remove(); previous?.focus({ preventScroll: true });
+    disposed = true; disposeBindings(dialog); clearTimeout(persistTimer); dialog.close(); dialog.remove(); previous?.focus({ preventScroll: true });
   }
   dialog.addEventListener('cancel', event => { event.preventDefault(); void close(); });
   render(); dialog.showModal(); tabButtons[0].focus();

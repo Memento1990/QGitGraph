@@ -22,6 +22,7 @@ export interface DiffReading {
   scrollTop: number; scrollLeft: number; mode: DiffMode; activeChange: string | null;
   showUnchanged: boolean; expandedGaps: string[]; anchor?: DiffAnchor;
 }
+export type DiffPosition = Pick<DiffReading, 'mode' | 'scrollTop' | 'scrollLeft'>;
 export interface DiffSideState {
   status: DiffStatus; data: DiffContextContent | null; error: AppError | null;
 }
@@ -143,6 +144,10 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
   function setNavigation(value: DiffNavigation | null): void {
     navigation = value; state.fileIndex = value?.fileIndex ?? -1; state.fileCount = value?.fileCount ?? 0;
   }
+  function readable(): boolean {
+    return state.status === 'ready' && !state.rows.limited && (state.mode !== 'old' && state.mode !== 'new' || state.sides[state.mode].status === 'ready');
+  }
+  function loaded(): void { if (state.selection && readable()) hooks.onLoaded?.(state.selection); }
   async function loadPatch(force: boolean): Promise<void> {
     const query = state.query, selection = state.selection, repository = state.repository;
     if (!query || !selection || !repository || disposed) return;
@@ -167,7 +172,7 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
         }
       }
       project();
-      if (state.status === 'ready') hooks.onLoaded?.(Object.freeze({ ...selection }));
+      loaded();
       if (state.mode === 'old' || state.mode === 'new') await ensureContent(state.mode);
       else if (state.reading.showUnchanged || state.reading.expandedGaps.length) await loadContext();
     } catch (error) {
@@ -176,7 +181,7 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
       report(state.error);
     } finally { request.finish(); }
   }
-  function open(selection: DiffOpen, force = false): Promise<void> {
+  function open(selection: DiffOpen, force = false, restore?: DiffPosition): Promise<void> {
     if (disposed) return Promise.resolve();
     const repository = state.repository;
     if (!repository) {
@@ -191,13 +196,15 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
     if (!force && identity === state.identity && state.query?.context === contextValue(selection.context ?? state.context)) {
       if (state.status === 'loading' && patchPending) return patchPending;
       if ((state.status === 'ready' || state.status === 'binary' || state.status === 'truncated') && cacheableDiff(selection) && !selection.staged) {
-        if (state.status === 'ready' && state.selection) hooks.onLoaded?.(state.selection);
+        loaded();
         return Promise.resolve();
       }
     }
     remember(); cancelRequests(); resetSurface(); state.identity = identity; state.selection = Object.freeze({ ...selection, oldPath, historical }); state.historical = historical;
     state.context = contextValue(selection.context ?? state.context);
-    const saved = readings.get(identity); state.reading = saved ? structuredClone(saved) : initialReading(state.mode === 'old' || state.mode === 'new' ? defaultMode : state.mode);
+    const saved = readings.get(identity);
+    state.reading = saved ? structuredClone(saved) : restore ? { ...initialReading(restore.mode), ...restore }
+      : initialReading(state.mode === 'old' || state.mode === 'new' ? defaultMode : state.mode);
     state.mode = state.reading.mode; state.readingRevision++;
     state.query = { repoId: repository.id, requestId: '', base: selection.base, target: selection.target, path: selection.path, oldPath: selection.oldPath ?? selection.file?.oldPath ?? undefined, staged: selection.staged, context: state.context, encoding: selection.encoding ?? hooks.encoding ?? 'utf-8' };
     state.status = 'loading';
@@ -234,7 +241,7 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
       const value = controllerError(error); sideState(side, { status: controllerErrorStatus(value), data: null, error: value }); report(value);
     } finally {
       request.finish();
-      if (current(version, query.repoId, generation, identity)) project();
+      if (current(version, query.repoId, generation, identity)) { project(); if (state.mode === side) loaded(); }
     }
   }
   async function loadContext(): Promise<void> { await Promise.all([ensureContent('old'), ensureContent('new')]); }
@@ -258,7 +265,7 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
     state.reading = { ...state.reading, expandedGaps: [...gaps] }; project(); if (gaps.has(id)) await loadContext();
   }
   function updateReading(value: Partial<Pick<DiffReading, 'scrollTop' | 'scrollLeft' | 'anchor'>>): void {
-    state.reading = { ...state.reading, ...value, scrollTop: Math.max(0, value.scrollTop ?? state.reading.scrollTop), scrollLeft: Math.max(0, value.scrollLeft ?? state.reading.scrollLeft) }; remember();
+    state.reading = { ...state.reading, ...value, scrollTop: Math.max(0, value.scrollTop ?? state.reading.scrollTop), scrollLeft: Math.max(0, value.scrollLeft ?? state.reading.scrollLeft) };
   }
   async function navigateFile(direction: -1 | 1, edge?: 'first' | 'last'): Promise<boolean> {
     if (!state.historical) return false;
@@ -294,7 +301,7 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
   function dispose(): void { if (disposed) return; clear(); invalidate(); readings.clear(); disposed = true; }
   return {
     state, setRepository, open, clear, setNavigation, setMode, setContext, setShowUnchanged, toggleGap,
-    ensureContent, cancelContent, updateReading, navigateChange, navigateFile, handleKeydown, cancel,
+    ensureContent, cancelContent, readable, updateReading, navigateChange, navigateFile, handleKeydown, cancel,
     retry: () => state.selection ? open(state.selection, true) : Promise.resolve(), invalidate, dispose,
     get cacheInfo() { return { patches: patches.size, patchBytes: patches.bytes, contents: contents.size, contentBytes: contents.bytes, readings: readings.size, models: models.size }; },
   };

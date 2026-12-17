@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type ChangedFile, type DiffQuery, type DiffResult, type Host, type Repository, type WorkingState } from '../src/shared/protocol';
 import { setLanguage } from '../src/lib/i18n';
-import { LocalChangesPane, type LocalChangesContext, type LocalChangesAction } from '../src/ui/local-changes';
+import { LocalChangesPane, type LocalChangesContext } from '../src/ui/local-changes';
 
 /** Native-API-only DOM adapter: no DOM dependency, real component event handlers and lazy DiffView. */
 class TestNode {
@@ -72,15 +72,13 @@ function query(root: TestNode, selector: string): TestNode { const result = root
 function action(root: TestNode, name: string, group?: string): TestNode { const result = root.querySelectorAll<TestNode>('button').find(button => button.dataset.action === name && (!group || button.dataset.group === group)); if (!result) throw new Error(`Missing action ${name} ${group ?? ''}`); return result; }
 function row(pane: LocalChangesPane, path: string, group: string): TestNode { const result = node(pane.listElement).querySelectorAll<TestNode>('.local-changes-file').find(item => item.dataset.path === path && item.dataset.group === group); if (!result) throw new Error(`Missing row ${path} ${group}`); return result; }
 function changeMode(pane: LocalChangesPane, mode: string): void { const control = query(node(pane.previewElement), 'select'); control.value = mode; control.fire('change'); }
-function setMessage(pane: LocalChangesPane, message: string): TestNode { const control = query(node(pane.listElement), 'textarea'); control.value = message; control.fire('input'); return control; }
-function harness(files: ChangedFile[] = [], overrides: Partial<Host> = {}, executeOverride?: (action: LocalChangesAction) => Promise<unknown>) {
+function harness(files: ChangedFile[] = [], overrides: Partial<Host> = {}) {
   const context: LocalChangesContext = { repo: repository(), working: working(files), settings: structuredClone(DEFAULT_SETTINGS), busy: false, loading: false, generation: 1 };
-  const host = { cancel: vi.fn(async () => {}), diffPatch: vi.fn(async () => patch()), diff: vi.fn(async () => ({ ...patch(), oldContent: 'legacy old', newContent: 'legacy new' })), fileContent: vi.fn(async (_query: DiffQuery, side: 'old' | 'new') => ({ ...patch(), ...(side === 'old' ? { oldContent: 'loaded old' } : { newContent: 'loaded new' }) })), workingIndex: vi.fn(async () => 'index-v1:opaque'), workingAction: vi.fn(), action: vi.fn(), ...overrides } as unknown as Host;
+  const host = { cancel: vi.fn(async () => {}), diffPatch: vi.fn(async () => patch()), diff: vi.fn(async () => ({ ...patch(), oldContent: 'legacy old', newContent: 'legacy new' })), fileContent: vi.fn(async (_query: DiffQuery, side: 'old' | 'new') => ({ ...patch(), ...(side === 'old' ? { oldContent: 'loaded old' } : { newContent: 'loaded new' }) })), action: vi.fn(), ...overrides } as unknown as Host;
   const error = vi.fn(), copy = vi.fn(), position = vi.fn(), close = vi.fn(), changed = vi.fn(), listSize = vi.fn();
-  const execute = vi.fn(executeOverride ?? (async () => undefined));
-  const pane = new LocalChangesPane(host, { context: () => context, execute, error, copy, position, close, changed, listSize, settings: patch => { Object.assign(context.settings, patch); pane.update(); } });
+  const pane = new LocalChangesPane(host, { context: () => context, error, copy, position, close, changed, listSize, settings: patch => { Object.assign(context.settings, patch); pane.update(); } });
   documentStub.body.append(node(pane.element)); panes.push(pane); pane.update();
-  return { pane, host, context, execute, error, copy, position, close, changed, listSize };
+  return { pane, host, context, error, copy, position, close, changed, listSize };
 }
 beforeEach(() => {
   frames = new Map(); frameId = 0; resizeCallbacks = []; documentStub.body = new TestNode('body'); documentStub.documentElement = new TestNode('html'); documentStub.activeElement = null;
@@ -94,7 +92,7 @@ afterEach(() => { panes.splice(0).forEach(pane => pane.dispose()); setLanguage('
 describe('independent local changes surface', () => {
   it('keeps partially staged file identities and exact comparison sides separate; file selection never writes', async () => {
     const renamed = file('new/file.ts', { status: 'RM', oldPath: 'old/file.ts', staged: true });
-    const { pane, host, execute } = harness([renamed, file('new.txt', { status: '??' })]); await tick();
+    const { pane, host } = harness([renamed, file('new.txt', { status: '??' })]); await tick();
     expect(row(pane, renamed.path, 'staged')).not.toBe(row(pane, renamed.path, 'unstaged'));
     expect(host.diffPatch).toHaveBeenLastCalledWith(expect.objectContaining({ base: 'INDEX', target: 'WORKTREE', staged: false, path: renamed.path }));
     expect((host.diffPatch as ReturnType<typeof vi.fn>).mock.calls[0][0]).not.toHaveProperty('oldPath');
@@ -103,126 +101,66 @@ describe('independent local changes surface', () => {
     expect(row(pane, renamed.path, 'staged').getAttribute('aria-selected')).toBe('true'); expect(row(pane, renamed.path, 'unstaged').getAttribute('aria-selected')).toBe('false');
     row(pane, 'new.txt', 'untracked').click(); await tick();
     expect(host.diffPatch).toHaveBeenLastCalledWith(expect.objectContaining({ base: 'ROOT', target: 'WORKTREE', staged: false }));
-    expect(execute).not.toHaveBeenCalled(); expect(host.workingAction).not.toHaveBeenCalled(); expect(host.action).not.toHaveBeenCalled(); expect(host.fileContent).not.toHaveBeenCalled();
+    expect(host.action).not.toHaveBeenCalled(); expect(host.fileContent).not.toHaveBeenCalled();
+    expect(node(pane.listElement).querySelector('textarea')).toBeNull();
+    expect(node(pane.listElement).querySelectorAll<TestNode>('button').every(control => control.classList.contains('local-changes-group-toggle'))).toBe(true);
     action(node(pane.previewElement), 'copy-local-file-path').click(); expect(host.diff).not.toHaveBeenCalled();
   });
 
-  it('moves one composer/list without losing message, selection, focus, scroll or preview, and restores bounded per-repo drafts', async () => {
+  it('moves one list without losing selection, focus, scroll or preview, and resets it for the next repository', async () => {
     const { pane, context, host } = harness([file('one')]); await tick();
-    const surface = pane.listElement, preview = pane.previewElement, message = setMessage(pane, 'repo one draft'); message.setSelectionRange(2, 7, 'backward'); message.focus();
-    const viewport = query(node(surface), '.local-changes-files'); viewport.scrollTop = 17;
+    const surface = pane.listElement, preview = pane.previewElement;
+    const viewport = query(node(surface), '.local-changes-files'); viewport.scrollTop = 17; viewport.focus();
     const sidebar = new TestNode('aside'); documentStub.body.append(sidebar); pane.setPlacement('sidebar', sidebar as unknown as HTMLElement);
-    expect(node(surface).parentElement).toBe(sidebar); expect(documentStub.activeElement).toBe(message); expect(message.selectionStart).toBe(2); expect(message.selectionEnd).toBe(7); expect(message.selectionDirection).toBe('backward'); expect(viewport.scrollTop).toBe(17);
-    pane.update(); pane.setPlacement('workspace'); expect(pane.listElement).toBe(surface); expect(pane.previewElement).toBe(preview); expect(query(node(surface), 'textarea')).toBe(message); expect(documentStub.activeElement).toBe(message);
+    expect(node(surface).parentElement).toBe(sidebar); expect(documentStub.activeElement).toBe(viewport); expect(viewport.scrollTop).toBe(17);
+    pane.update(); pane.setPlacement('workspace'); expect(pane.listElement).toBe(surface); expect(pane.previewElement).toBe(preview);
+    expect(documentStub.activeElement).toBe(viewport); expect(row(pane, 'one', 'unstaged').getAttribute('aria-selected')).toBe('true');
     expect(host.diffPatch).toHaveBeenCalledOnce();
-    context.repo = repository('second'); context.working = working([file('two')]); context.generation = 2; pane.update(); expect(message.value).toBe('');
-    setMessage(pane, 'second draft'); context.repo = repository(); context.working = working([file('one')]); context.generation = 3; pane.update(); expect(message.value).toBe('repo one draft'); expect(message.selectionStart).toBe(2);
+    context.repo = repository('second'); context.working = working([file('two')]); context.generation = 2; pane.update();
+    expect(viewport.scrollTop).toBe(0); expect(row(pane, 'two', 'unstaged')).toBeDefined();
     node(pane.element).hidden = true; pane.update(); expect(node(pane.element).hidden).toBe(true);
   });
 
-  it('restores draft viewport after the owner reparents and restores selection, including ResizeObserver and later frame layout', async () => {
+  it('restores the list viewport after owner reparenting, ResizeObserver and later layout', async () => {
     const { pane, host, context } = harness([file('one')]); await tick(); flushFrames();
-    const message = setMessage(pane, 'movable draft\nsecond line\nthird line'); message.setSelectionRange(4, 12, 'backward'); message.focus();
-    message.scrollTop = 10; message.scrollLeft = 7;
     const viewport = query(node(pane.listElement), '.local-changes-files'); viewport.scrollTop = 17; viewport.scrollLeft = 3;
     const sidebar = new TestNode('aside'); documentStub.body.append(sidebar);
     pane.setPlacement('sidebar');
-    // Main calls tree.mountLocal after setPlacement: moving/focusing/selection can reset the internal textarea viewport.
-    sidebar.append(node(pane.listElement)); message.focus(); message.setSelectionRange(0, 0); message.scrollTop = 0; message.scrollLeft = 0; viewport.scrollTop = 0; viewport.scrollLeft = 0;
-    await tick();
-    expect([message.scrollTop, message.scrollLeft, message.selectionStart, message.selectionEnd, message.selectionDirection]).toEqual([10, 7, 4, 12, 'backward']);
+    sidebar.append(node(pane.listElement)); viewport.scrollTop = 0; viewport.scrollLeft = 0; await tick();
     expect([viewport.scrollTop, viewport.scrollLeft]).toEqual([17, 3]);
-    message.scrollTop = 0; message.scrollLeft = 0; resizeCallbacks.forEach(callback => callback());
-    expect([message.scrollTop, message.scrollLeft]).toEqual([10, 7]);
-    message.scrollTop = 0; message.scrollLeft = 0; flushFrames(); expect([message.scrollTop, message.scrollLeft]).toEqual([10, 7]);
-    // Repeated renderWorkspace/setPlacement calls must retain the pending capture, not replace it with a clamped zero.
-    message.scrollTop = 0; pane.setPlacement('sidebar'); flushFrames(); expect(message.scrollTop).toBe(10);
-    pane.setPlacement('workspace'); message.scrollTop = 0; message.scrollLeft = 0; flushFrames(); flushFrames();
-    expect([message.scrollTop, message.scrollLeft, message.selectionStart, message.selectionEnd, message.selectionDirection]).toEqual([10, 7, 4, 12, 'backward']);
+    viewport.scrollTop = 0; viewport.scrollLeft = 0; resizeCallbacks.forEach(callback => callback());
+    expect([viewport.scrollTop, viewport.scrollLeft]).toEqual([17, 3]);
+    viewport.scrollTop = 0; flushFrames(); expect(viewport.scrollTop).toBe(17);
+    viewport.scrollTop = 0; pane.setPlacement('sidebar'); flushFrames(); expect(viewport.scrollTop).toBe(17);
+    pane.setPlacement('workspace'); viewport.scrollTop = 0; viewport.scrollLeft = 0; flushFrames(); flushFrames();
+    expect([viewport.scrollTop, viewport.scrollLeft]).toEqual([17, 3]);
     expect(host.diffPatch).toHaveBeenCalledOnce();
     context.repo = repository('other'); context.working = working([file('two')]); context.generation = 2; pane.update();
     context.repo = repository(); context.working = working([file('one')]); context.generation = 3; pane.update();
-    expect([message.scrollTop, message.scrollLeft]).toEqual([10, 7]);
+    expect([viewport.scrollTop, viewport.scrollLeft]).toEqual([0, 0]);
   });
 
-  it('cancels a placement viewport restore when the user edits or scrolls and never applies it to another repository', async () => {
+  it('cancels a placement viewport restore on user input and never applies it to another repository', async () => {
     const { pane, context } = harness([file('one')]); await tick(); flushFrames();
-    const message = setMessage(pane, 'first draft'); message.scrollTop = 10;
+    const viewport = query(node(pane.listElement), '.local-changes-files'); viewport.scrollTop = 10;
     const sidebar = new TestNode('aside'); documentStub.body.append(sidebar); pane.setPlacement('sidebar', sidebar as unknown as HTMLElement);
-    message.fire('wheel'); message.scrollTop = 23; await tick(); flushFrames(); flushFrames(); expect(message.scrollTop).toBe(23);
-    pane.setPlacement('workspace'); setMessage(pane, 'new user draft'); message.setSelectionRange(1, 3, 'forward'); message.scrollTop = 4;
-    await tick(); flushFrames(); flushFrames(); expect(message.value).toBe('new user draft'); expect([message.scrollTop, message.selectionStart, message.selectionEnd]).toEqual([4, 1, 3]);
+    viewport.fire('wheel'); viewport.scrollTop = 23; await tick(); flushFrames(); flushFrames(); expect(viewport.scrollTop).toBe(23);
+    pane.setPlacement('workspace'); viewport.fire('pointerdown'); viewport.scrollTop = 4;
+    await tick(); flushFrames(); flushFrames(); expect(viewport.scrollTop).toBe(4);
     pane.setPlacement('sidebar', sidebar as unknown as HTMLElement); context.repo = repository('other'); context.working = working([file('two')]); context.generation = 2; pane.update();
-    await tick(); flushFrames(); flushFrames(); expect(message.value).toBe(''); expect(message.scrollTop).toBe(0);
+    await tick(); flushFrames(); flushFrames(); expect(viewport.scrollTop).toBe(0);
     pane.dispose(); expect(frames.size).toBe(0);
   });
 
-  it('sends explicit immutable target lists and only a callback write; counts change only after a real snapshot arrives', async () => {
-    const gate = deferred<unknown>(), first = Object.freeze(file('one', { staged: true, status: 'MM' })), second = Object.freeze(file('two'));
-    const { pane, context, execute, host } = harness([first, second], {}, () => gate.promise); await tick();
+  it('keeps the file groups immutable until a real snapshot arrives', async () => {
+    const first = Object.freeze(file('one', { staged: true, status: 'MM' })), second = Object.freeze(file('two'));
+    const { pane, context, host } = harness([first, second]); await tick();
     const before = query(node(pane.listElement), '.local-changes-rows').textContent;
-    action(node(pane.listElement), 'stage-group', 'unstaged').click();
-    expect(execute).toHaveBeenCalledWith({ kind: 'stage', files: [{ path: 'one', status: 'MM' }, { path: 'two', status: '.M' }] });
-    expect(context.working!.files).toEqual([first, second]); expect(query(node(pane.listElement), '.local-changes-rows').textContent).toBe(before); expect(host.workingAction).not.toHaveBeenCalled();
-    gate.resolve(undefined); await tick(); expect(row(pane, 'two', 'unstaged')).toBeDefined();
+    row(pane, 'two', 'unstaged').click(); await tick();
+    expect(context.working!.files).toEqual([first, second]); expect(query(node(pane.listElement), '.local-changes-rows').textContent).toBe(before);
     context.working = working([file('one', { status: 'M.', staged: true, unstaged: false }), file('two', { status: 'M.', staged: true, unstaged: false })]); pane.update(); await tick();
     expect(node(pane.listElement).querySelectorAll<TestNode>('.local-changes-file').every(item => item.dataset.group === 'staged')).toBe(true);
-    action(node(pane.listElement), 'unstage-group', 'staged').click(); expect(execute).toHaveBeenLastCalledWith({ kind: 'unstage', files: [{ path: 'one', status: 'M.' }, { path: 'two', status: 'M.' }] });
-  });
-
-  it('never auto-stages on zero staged files and captures a safe index/head on commit; failed callbacks preserve the draft', async () => {
-    const { pane, context, host, execute } = harness([file('one')]); await tick();
-    const message = setMessage(pane, 'do not add all'); action(node(pane.listElement), 'commit-staged').click(); await tick();
-    expect(execute).not.toHaveBeenCalled(); expect(host.workingIndex).not.toHaveBeenCalled(); expect(query(node(pane.listElement), '.composer-error').textContent).toContain('nothing will be added automatically');
-    context.repo = { ...context.repo!, head: null }; context.working = working([file('one', { staged: true, status: 'A.', unstaged: false })]); pane.update(); context.settings.commitSigning = 'no-sign';
-    execute.mockResolvedValueOnce(false); action(node(pane.listElement), 'commit-staged').click(); await tick();
-    expect(execute).toHaveBeenLastCalledWith({ kind: 'commit-staged', message: 'do not add all', expectedHead: null, expectedIndex: 'index-v1:opaque', sign: false }); expect(message.value).toBe('do not add all');
-    action(node(pane.listElement), 'commit-staged').click(); await tick(); expect(message.value).toBe(''); expect(host.workingAction).not.toHaveBeenCalled(); expect(host.action).not.toHaveBeenCalled();
-  });
-
-  it('does not clear a newly edited draft while an earlier commit completes', async () => {
-    const gate = deferred<unknown>(), { pane, execute } = harness([file('one', { status: 'M.', staged: true, unstaged: false })], {}, () => gate.promise); await tick();
-    const message = setMessage(pane, 'captured draft'); message.fire('keydown', { key: 'Enter', ctrlKey: true }); await tick(); expect(execute).toHaveBeenCalledOnce();
-    setMessage(pane, 'next draft'); gate.resolve(undefined); await tick(); expect(message.value).toBe('next draft');
-  });
-
-  it('rejects stale index-read completion across owner generation, snapshot and repository switches including A→B→A', async () => {
-    const gate = deferred<string>(), { pane, context, execute, host } = harness([file('one', { status: 'M.', staged: true, unstaged: false })], { workingIndex: vi.fn(() => gate.promise) }); await tick();
-    setMessage(pane, 'must stay'); action(node(pane.listElement), 'commit-staged').click();
-    context.generation = 3; gate.resolve('index-v1:stale'); await tick(); expect(execute).not.toHaveBeenCalled(); expect(query(node(pane.listElement), 'textarea').value).toBe('must stay');
-    expect(host.workingIndex).toHaveBeenCalledOnce();
-  });
-
-  it('does not keep a new repository blocked by an index read whose host ignores cancellation', async () => {
-    const gate = deferred<string>(), indexRead = vi.fn().mockImplementationOnce(() => gate.promise).mockResolvedValue('index-v1:new');
-    const { pane, context, execute } = harness([file('one', { status: 'M.', staged: true, unstaged: false })], { workingIndex: indexRead }); await tick();
-    setMessage(pane, 'old draft'); action(node(pane.listElement), 'commit-staged').click();
-    context.repo = repository('new'); context.working = working([file('new-file', { status: 'M.', staged: true, unstaged: false })]); context.generation = 2; pane.update();
-    setMessage(pane, 'new draft'); action(node(pane.listElement), 'commit-staged').click(); await tick();
-    expect(execute).toHaveBeenCalledOnce(); expect(execute).toHaveBeenCalledWith(expect.objectContaining({ message: 'new draft', expectedIndex: 'index-v1:new' }));
-    gate.resolve('index-v1:old'); await tick(); expect(execute).toHaveBeenCalledOnce();
-  });
-
-  it('requires typed discard/delete confirmation and revalidates its exact repository snapshot after the dialog', async () => {
-    const { pane, execute, context } = harness([file('tracked'), file(' new file ', { status: '??' })]); await tick();
-    action(row(pane, 'tracked', 'unstaged'), 'discard-file').click(); const dialog = query(documentStub.body, 'dialog');
-    expect(execute).not.toHaveBeenCalled(); expect(dialog.textContent).toContain('Staged changes are kept');
-    const confirm = query(dialog, 'input'), form = query(dialog, 'form'); confirm.value = 'wrong'; form.fire('submit'); await tick(); expect(execute).not.toHaveBeenCalled(); expect(dialog.open).toBe(true);
-    confirm.value = 'discard'; form.fire('submit'); await tick(); expect(execute).toHaveBeenCalledWith({ kind: 'discard', files: [{ path: 'tracked', status: '.M' }], confirmation: 'discard' });
-    action(row(pane, ' new file ', 'untracked'), 'delete-untracked-file').click(); const deleteDialog = query(documentStub.body, 'dialog'); const pathInput = query(deleteDialog, 'input');
-    pathInput.value = 'new file'; query(deleteDialog, 'form').fire('submit'); await tick(); expect(execute).toHaveBeenCalledTimes(1);
-    pathInput.value = ' new file '; query(deleteDialog, 'form').fire('submit'); await tick(); expect(execute).toHaveBeenLastCalledWith({ kind: 'delete-untracked', files: [{ path: ' new file ', status: '??' }], confirmation: ' new file ' });
-    action(row(pane, 'tracked', 'unstaged'), 'discard-file').click(); const stale = query(documentStub.body, 'dialog'); query(stale, 'input').value = 'discard';
-    context.working = working([file('tracked')]); query(stale, 'form').fire('submit'); await tick(); expect(execute).toHaveBeenCalledTimes(2);
-  });
-
-  it('closes its own destructive dialog on repository switch and disposal without executing a stale operation', async () => {
-    const { pane, context, execute } = harness([file('one')]); await tick();
-    action(row(pane, 'one', 'unstaged'), 'discard-file').click(); expect(query(documentStub.body, 'dialog').open).toBe(true);
-    context.repo = repository('other'); context.working = working([file('other')]); context.generation = 2; pane.update(); await tick();
-    expect(documentStub.body.querySelector('dialog')).toBeNull(); expect(execute).not.toHaveBeenCalled();
-    action(row(pane, 'other', 'unstaged'), 'discard-file').click(); pane.dispose(); await tick();
-    expect(documentStub.body.querySelector('dialog')).toBeNull(); expect(execute).not.toHaveBeenCalled();
+    expect(row(pane, 'two', 'staged').getAttribute('aria-selected')).toBe('true'); expect(host.action).not.toHaveBeenCalled();
   });
 
   it('publishes local rows before patch completion, cancels outdated requests and ignores stale patches and lazy content', async () => {
@@ -264,17 +202,19 @@ describe('independent local changes surface', () => {
     pane.update(); expect(row(pane, '目录/file0000.ts', 'unstaged')).toBe(first);
     viewport.scrollTop = 27 * 3000; viewport.fire('scroll'); flushFrames(); expect(viewport.querySelectorAll('.local-changes-file').length).toBeLessThan(40);
     viewport.fire('keydown', { key: 'End' }); await tick(); expect(row(pane, '目录/file4999.ts', 'unstaged').getAttribute('aria-setsize')).toBe('5000'); expect(viewport.getAttribute('aria-activedescendant')).toBe(row(pane, '目录/file4999.ts', 'unstaged').id);
-    const reads = (host.diffPatch as ReturnType<typeof vi.fn>).mock.calls.length, message = setMessage(pane, 'raw 原文 draft'); message.focus();
-    setLanguage('zh-CN'); expect(action(node(pane.listElement), 'commit-staged').textContent).toBe('提交已暂存'); expect(query(node(pane.listElement), 'textarea')).toBe(message); expect(documentStub.activeElement).toBe(message); expect(message.value).toBe('raw 原文 draft'); expect(host.diffPatch).toHaveBeenCalledTimes(reads);
+    const reads = (host.diffPatch as ReturnType<typeof vi.fn>).mock.calls.length; viewport.focus();
+    setLanguage('zh-CN'); expect(viewport.getAttribute('aria-label')).toBe('本地更改文件'); expect(documentStub.activeElement).toBe(viewport); expect(host.diffPatch).toHaveBeenCalledTimes(reads);
   });
 
-  it('distinguishes unknown, clean, bare, stale and loading states, disables stale writes and delegates resizing', async () => {
-    const { pane, context, execute, listSize } = harness(); await tick(); expect(node(pane.listElement).textContent).toContain('Working tree clean');
+  it('distinguishes unknown, clean, bare, stale and loading states and delegates resizing', async () => {
+    const { pane, context, host, listSize } = harness(); await tick(); expect(node(pane.listElement).textContent).toContain('Working tree clean');
     context.working = null; pane.update(); expect(node(pane.listElement).textContent).toContain('status is not loaded');
     context.repo = { ...context.repo!, bare: true }; pane.update(); expect(node(pane.listElement).textContent).toContain('Bare repository');
-    context.repo = repository(); context.working = working([file('one')]); context.loading = true; pane.update(); action(row(pane, 'one', 'unstaged'), 'stage-file').click(); expect(execute).not.toHaveBeenCalled();
-    context.loading = false; context.error = new Error('raw host failure'); pane.update(); expect(action(row(pane, 'one', 'unstaged'), 'stage-file').disabled).toBe(true);
-    node(pane.element).clientHeight = 800; query(node(pane.listElement), '.local-changes-composer').clientHeight = 100;
+    context.repo = repository(); context.working = working([file('one')]); context.loading = true; pane.update();
+    expect(query(node(pane.listElement), '.local-changes-files').getAttribute('aria-busy')).toBe('true');
+    context.loading = false; context.error = new Error('raw host failure'); pane.update();
+    expect(query(node(pane.listElement), '.local-changes-notice').textContent).toContain('out of date');
+    expect(host.action).not.toHaveBeenCalled(); node(pane.element).clientHeight = 800;
     const splitter = query(node(pane.element), '.local-changes-list-resizer'); splitter.fire('keydown', { key: 'ArrowDown' }); expect(listSize).toHaveBeenCalledWith(233, true);
   });
 });

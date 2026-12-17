@@ -1,5 +1,7 @@
+import { avatarUrl } from '../lib/avatar';
 import type { AppSettings, Commit, GitRef, WorkingState } from '../shared/protocol';
 import type { GraphRow } from '../lib/graph';
+import { combinedRefs, visibleRefs } from '../lib/graph-refs';
 import { clamp, commitDate, dateText, fullDateText, numberText, shortOid } from '../lib/format';
 import { m } from '../i18n/history';
 import { performanceDiagnostics as perf, type PerformanceContext, type PerformanceSpan } from '../lib/performance';
@@ -28,33 +30,12 @@ export interface TableCallbacks {
   hover?: (oid: string | null, anchor?: HTMLElement) => void;
   openUrl?: (url: string) => void; scrolled?: (user: boolean) => void;
 }
-const avatarHashes = new Map<string, Promise<string>>();
 function avatar(email: string): HTMLImageElement {
   const image = el('img', 'avatar'); image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer';
-  const key = email.trim().toLowerCase(); let promise = avatarHashes.get(key);
-  if (!promise) {
-    promise = crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)).then(buffer => [...new Uint8Array(buffer)].map(value => value.toString(16).padStart(2, '0')).join(''));
-    if (avatarHashes.size > 1000) avatarHashes.clear(); avatarHashes.set(key, promise);
-  }
-  void promise.then(hash => { if (image.isConnected) image.src = `https://www.gravatar.com/avatar/${hash}?s=32&d=identicon`; }).catch(() => undefined);
+  void avatarUrl(email).then(url => { if (url && image.isConnected) image.src = url; });
   return image;
 }
-export function visibleRefs(refs: readonly GitRef[], settings: AppSettings): GitRef[] {
-  return refs.filter(ref => !(ref.kind === 'remote' && (!settings.showRemotes || (!settings.showRemoteHeads && /\/HEAD$/.test(ref.name)))) && !(ref.kind === 'tag' && !settings.showTags) && !(ref.kind === 'stash' && !settings.showStashes));
-}
-export function combinedRefs(refs: readonly GitRef[], combine: boolean): GitRef[][] {
-  const groups: GitRef[][] = []; const used = new Set<string>();
-  for (const ref of refs) {
-    if (used.has(ref.fullName)) continue;
-    const group = [ref]; used.add(ref.fullName);
-    if (combine && ref.kind === 'branch' && ref.upstream) {
-      const remote = refs.find(item => item.kind === 'remote' && item.oid === ref.oid && (item.name === ref.upstream || item.fullName === ref.upstream));
-      if (remote && !used.has(remote.fullName)) { group.push(remote); used.add(remote.fullName); }
-    }
-    groups.push(group);
-  }
-  return groups;
-}
+export { visibleRefs, combinedRefs } from '../lib/graph-refs';
 
 interface RenderedRow {
   element: HTMLElement; commit: Commit | null; styleRevision: number; workingKey: string; head: boolean;

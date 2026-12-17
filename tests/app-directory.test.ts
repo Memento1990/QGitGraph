@@ -4,7 +4,7 @@ import { initI18n } from '../src/lib/i18n';
 import type { StateStore } from '../src/lib/state';
 import {
   defaultState, type AppSettings, type ChangedFile, type Commit, type CommitDetail, type DiffQuery, type DiffResult, type DirectoryScopeState, type HistoryPage, type HistoryQuery, type Host,
-  type Repository, type RepositoryCandidate, type RepositoryDiscovery, type RepositorySnapshot, type RepositorySummary, type ViewState, type WorkingAction,
+  type Repository, type RepositoryCandidate, type RepositoryDiscovery, type RepositorySnapshot, type RepositorySummary, type ViewState,
 } from '../src/shared/protocol';
 import { App } from '../src/ui/app';
 import type { DetailsPane } from '../src/ui/details';
@@ -144,8 +144,6 @@ class FakeHost {
     return { commit: { ...fixtureCommit(repo), oid: commitOid }, body: `Full message ${repo.name}\n\nRaw details / 保存`, committer: '', committerEmail: '', signature: { status: 'unsigned', signer: '', key: '' }, base: null, files: [{ path: `${repo.name}.ts`, oldPath: null, status: 'M', additions: 1, deletions: 1, staged: false, unstaged: false }] };
   });
   diff = vi.fn(async (_query: DiffQuery): Promise<DiffResult> => ({ patch: '@@ -1 +1 @@\n-old\n+new\n', binary: false, truncated: false, oldContent: 'old\n', newContent: 'new\n' }));
-  workingIndex = vi.fn(async (_repoId: string, _requestId: string): Promise<string | null> => 'fixture-index');
-  workingAction = vi.fn(async (_action: WorkingAction) => ({ output: '', operation: null }));
   cancel = vi.fn(async (_requestId: string) => {});
   trustRepository = vi.fn(async () => {});
   refs = vi.fn(async () => []);
@@ -154,6 +152,8 @@ class FakeHost {
   remotes = vi.fn(async () => []);
   repoConfig = vi.fn(async () => { throw new Error('Discovery must not inspect repository config'); });
   action = vi.fn(async () => ({ output: '', operation: null }));
+  externalDiff = vi.fn(async (_query: DiffQuery) => {});
+  openEditor = vi.fn(async (_repoId: string, _path: string) => {});
   copy = vi.fn(async () => {});
   openUrl = vi.fn(async () => {});
 }
@@ -172,7 +172,7 @@ type AppInternals = {
   closeDirectory(): void; closeRepository(): void; toggleSidebar(visible?: boolean): void; cancelDirectoryScan(): void;
   selectCommit(oid: string, compare: boolean, intent?: 'toggle' | 'ensure-open'): void; setScope(scope: ViewState['scope']): void; saveView(): void;
   refresh(): Promise<void>; updateSettings(patch: Partial<AppSettings>): void; closeDetails(): void;
-  repositoryRowAction(candidate: RepositoryCandidate, anchor: HTMLElement, kind: 'branch' | 'sync' | 'commit' | 'refresh' | 'more'): Promise<void>;
+  repositoryRowAction(candidate: RepositoryCandidate, anchor: HTMLElement, kind: 'branch' | 'refresh' | 'more'): Promise<void>;
   refreshQueue: { idle(): Promise<void>; pendingMask: number };
 };
 const live: App[] = [];
@@ -186,7 +186,7 @@ async function openMulti(host = new FakeHost()) {
   const candidates = [candidate(A), candidate(B)]; host.discoverRepositories.mockResolvedValueOnce(discovery(ROOT, candidates));
   const value = await makeApp(host); await value.state.openDirectory(ROOT); paint(); return { ...value, candidates };
 }
-function expectNoGit(host: FakeHost): void { for (const call of [host.openRepository, host.snapshot, host.history, host.commitDetail, host.diff, host.workingIndex, host.workingAction, host.refs, host.workingState, host.stashes, host.remotes, host.repoConfig, host.action, host.trustRepository]) expect(call).not.toHaveBeenCalled(); }
+function expectNoGit(host: FakeHost): void { for (const call of [host.openRepository, host.snapshot, host.history, host.commitDetail, host.diff, host.refs, host.workingState, host.stashes, host.remotes, host.repoConfig, host.action, host.openEditor, host.externalDiff, host.trustRepository]) expect(call).not.toHaveBeenCalled(); }
 
 beforeEach(() => {
   vi.useFakeTimers(); nativeInvoke.mockReset();
@@ -416,6 +416,8 @@ describe('App workspace integration with fixture-only repositories', () => {
     const row = required(root, '[data-repository-key="a"]'), nested = required(root, '[data-repository-key="a/nested"]');
     const expanded = row.getAttribute('aria-expanded'); expect(expanded).toBe('true');
     row.fire('click'); await settle(); paint();
+    expect(state.localOpen).toBe(false); expect(state.localChanges.element.hidden).toBe(true); expect(host.diff).not.toHaveBeenCalled();
+    row.fire('click'); await settle(); paint();
     expect(state.localOpen).toBe(true); expect(state.localChanges.element.hidden).toBe(false);
     const history = state.commits, calls = [host.openRepository.mock.calls.length, host.snapshot.mock.calls.length, host.history.mock.calls.length, host.diff.mock.calls.length];
     const preview = required(node(state.localChanges.previewElement), '.diff-scroll');
@@ -429,6 +431,24 @@ describe('App workspace integration with fixture-only repositories', () => {
     }
     expect(required(node(state.localChanges.previewElement), '.diff-scroll')).toBe(preview); expect([preview.scrollTop, preview.scrollLeft]).toEqual([31, 15]);
     expect(host.commitDetail).not.toHaveBeenCalled(); expect(state.historyDocuments.size).toBe(0);
+  });
+
+  it('opens the selected local side externally without staging or switching repositories', async () => {
+    const host = new FakeHost(); host.repository(A).trusted = true;
+    host.files.set(A, [{ ...changedFile('new.ts', true), oldPath: 'old.ts', status: 'RM', unstaged: true }]);
+    const { state, candidates } = await openMulti(host); await state.activateCandidate(candidates[0]);
+    state.selectCommit('WORKTREE', false); await settle(); paint();
+    const files = node(state.localChanges.listElement).querySelectorAll<TestNode>('.local-changes-file');
+    for (const group of ['staged', 'unstaged']) {
+      files.find(row => row.dataset.group === group)!.fire('contextmenu');
+      required(dom.body, '[data-action="local-external-diff"]').fire('click'); await settle();
+    }
+    expect(host.externalDiff.mock.calls[0][0]).toMatchObject({ base: host.repository(A).head, target: 'INDEX', oldPath: 'old.ts' });
+    expect(host.externalDiff.mock.calls[1][0]).toMatchObject({ base: 'INDEX', target: 'WORKTREE', path: 'new.ts' });
+    expect(host.externalDiff.mock.calls[1][0]).not.toHaveProperty('oldPath');
+    files[0].fire('contextmenu'); required(dom.body, '[data-action="local-open-editor"]').fire('click'); await settle();
+    expect(host.openEditor).toHaveBeenCalledExactlyOnceWith(host.repository(A).id, 'new.ts');
+    expect(host.openRepository).toHaveBeenCalledOnce(); expect(host.trustRepository).not.toHaveBeenCalled(); expect(host.action).not.toHaveBeenCalled();
   });
 
   it('keeps clean repositories closed and isolates row-button events from active-row toggling', async () => {
@@ -448,60 +468,60 @@ describe('App workspace integration with fixture-only repositories', () => {
     expect([host.openRepository.mock.calls.length, host.snapshot.mock.calls.length, host.history.mock.calls.length]).toEqual(calls);
     // A nested icon click must bubble to exactly one row action, never to the row's toggle handler.
     const action = vi.spyOn(state, 'repositoryRowAction');
-    required(required(row, '[data-action="repository-commit"]'), 'svg').fire('click'); await settle();
-    expect(action).toHaveBeenCalledTimes(1); expect(action.mock.calls[0][2]).toBe('commit'); expect(state.localOpen).toBe(true);
+    expect(row.querySelector('[data-action="repository-commit"]')).toBeNull(); expect(row.querySelector('[data-action="repository-sync"]')).toBeNull();
+    required(required(row, '[data-action="repository-more"]'), 'svg').fire('click'); await settle(); closeMenu();
+    expect(action).toHaveBeenCalledTimes(1); expect(action.mock.calls[0][2]).toBe('more'); expect(state.localOpen).toBe(true);
     expect(host.openRepository).toHaveBeenCalledOnce(); expect(host.commitDetail).not.toHaveBeenCalled();
   });
 
-  it('moves the one local composer/list between sidebar and middle without losing drafts, focus, or per-repository decisions', async () => {
+  it('moves the one read-only list between sidebar and middle without losing focus, scroll or per-repository decisions', async () => {
     const host = new FakeHost(); host.files.set(A, [changedFile('a-local.ts')]); host.files.set(B, [changedFile('b-local.ts')]);
     const { state, candidates, root } = await openMulti(host); await state.activateCandidate(candidates[0]); await settle(); paint();
-    const message = required(root, '[data-action="local-commit-message"]'), list = node(state.localChanges.listElement);
-    message.value = 'Draft A / 保存'; message.setSelectionRange(2, 7, 'forward'); message.scrollTop = 9; message.fire('input'); message.focus();
+    state.selectCommit('WORKTREE', false); await settle(); paint();
+    const list = node(state.localChanges.listElement), viewport = required(list, '.local-changes-files');
+    viewport.scrollTop = 9; viewport.focus(); expect(list.querySelector('textarea')).toBeNull();
     const beforeIO = [host.openRepository.mock.calls.length, host.history.mock.calls.length, host.snapshot.mock.calls.length, host.diff.mock.calls.length];
     state.updateSettings({ localChangesPosition: 'inline' }); paint();
-    expect(list.closest('.repository-tree')).not.toBeNull(); expect(dom.activeElement).toBe(message); expect(message.value).toBe('Draft A / 保存');
+    expect(list.closest('.repository-tree')).not.toBeNull(); expect(dom.activeElement).toBe(viewport);
     state.toggleSidebar(false); paint();
-    expect(list.closest('.repository-tree')).toBeNull(); expect(list.parentElement).toBe(node(state.localChanges.element)); expect(dom.activeElement).toBe(message);
+    expect(list.closest('.repository-tree')).toBeNull(); expect(list.parentElement).toBe(node(state.localChanges.element)); expect(dom.activeElement).toBe(viewport);
     state.toggleSidebar(true); paint();
-    expect(list.closest('.repository-tree')).not.toBeNull(); expect(required(root, '[data-action="local-commit-message"]')).toBe(message);
-    expect([message.selectionStart, message.selectionEnd, message.selectionDirection, message.scrollTop]).toEqual([2, 7, 'forward', 9]);
+    expect(list.closest('.repository-tree')).not.toBeNull(); expect(required(list, '.local-changes-files')).toBe(viewport);
+    expect(viewport.scrollTop).toBe(9);
     expect([host.openRepository.mock.calls.length, host.history.mock.calls.length, host.snapshot.mock.calls.length, host.diff.mock.calls.length]).toEqual(beforeIO);
     required(root, '[data-repository-key="a"]').fire('click'); expect(state.localOpen).toBe(false);
     await state.activateCandidate(candidates[1]); await settle(); paint();
-    expect(state.localOpen).toBe(true); expect(message.value).toBe('');
-    message.value = 'Draft B'; message.setSelectionRange(1, 5, 'backward'); message.fire('input');
+    expect(state.localOpen).toBe(false); state.selectCommit('WORKTREE', false); await settle(); paint();
+    expect(list.textContent).toContain('b-local.ts');
     await state.activateCandidate(candidates[0]); await settle(); paint();
-    expect(state.localOpen).toBe(false); expect(message.value).toBe('Draft A / 保存'); expect([message.selectionStart, message.selectionEnd, message.selectionDirection, message.scrollTop]).toEqual([2, 7, 'forward', 9]);
+    expect(state.localOpen).toBe(false);
     required(root, '[data-repository-key="a"]').fire('click'); expect(state.localOpen).toBe(true);
     await state.activateCandidate(candidates[1]); await settle(); paint();
-    expect(message.value).toBe('Draft B'); expect([message.selectionStart, message.selectionEnd, message.selectionDirection]).toEqual([1, 5, 'backward']);
-    expect(host.workingAction).not.toHaveBeenCalled(); expect(host.action).not.toHaveBeenCalled();
+    expect(state.localOpen).toBe(true); expect(list.textContent).toContain('b-local.ts'); expect(list.textContent).not.toContain('a-local.ts');
+    expect(host.action).not.toHaveBeenCalled();
   });
 
-  it('rejects a late local preview from A after B activates without dropping A draft', async () => {
+  it('rejects a late local preview from A after B activates and restores A on return', async () => {
     const host = new FakeHost(); host.files.set(A, [changedFile('a-local.ts')]); host.files.set(B, [changedFile('b-local.ts')]);
     const old = deferred<DiffResult>(); host.diff.mockImplementationOnce(() => old.promise).mockResolvedValue({ patch: '@@ -1 +1 @@\n-before\n+current-b\n', binary: false, truncated: false, oldContent: 'before', newContent: 'current-b' });
-    const { state, candidates, root } = await openMulti(host); await state.activateCandidate(candidates[0]);
+    const { state, candidates } = await openMulti(host); await state.activateCandidate(candidates[0]); state.selectCommit('WORKTREE', false);
     const oldQuery = host.diff.mock.calls[0][0];
-    const message = required(root, '[data-action="local-commit-message"]'); message.value = 'Pending draft A'; message.fire('input');
-    await state.activateCandidate(candidates[1]); await settle(); paint();
+    await state.activateCandidate(candidates[1]); state.selectCommit('WORKTREE', false); await settle(); paint();
     expect(host.cancel).toHaveBeenCalledWith(oldQuery.requestId); expect(state.localChanges.element.dataset.repo).toBe(host.repository(B).id);
     old.resolve({ patch: '@@ -1 +1 @@\n-before\n+late-a-only\n', binary: false, truncated: false, oldContent: 'before', newContent: 'late-a-only' }); await settle(); paint();
     const preview = node(state.localChanges.previewElement);
-    expect(preview.textContent).toContain('b-local.ts'); expect(preview.textContent).toContain('current-b'); expect(preview.textContent).not.toContain('late-a-only'); expect(message.value).toBe('');
+    expect(preview.textContent).toContain('b-local.ts'); expect(preview.textContent).toContain('current-b'); expect(preview.textContent).not.toContain('late-a-only');
     await state.activateCandidate(candidates[0]); await settle(); paint();
-    expect(message.value).toBe('Pending draft A'); expect(host.diff.mock.calls.at(-1)![0].repoId).toBe(host.repository(A).id);
+    expect(state.localOpen).toBe(true); expect(host.diff.mock.calls.at(-1)![0].repoId).toBe(host.repository(A).id);
   });
 
-  it('keeps the existing local preview and composer usable when another repository fails activation', async () => {
+  it('keeps the existing local preview usable when another repository fails activation', async () => {
     const host = new FakeHost(); host.repository(A).trusted = true; host.files.set(A, [changedFile('staged-a.ts', true)]);
     const oldPatch = deferred<DiffResult>(), patch = deferred<DiffResult>();
     host.diff.mockImplementationOnce(() => oldPatch.promise).mockImplementationOnce(() => patch.promise);
-    const { state, candidates, root } = await openMulti(host); await state.activateCandidate(candidates[0]);
+    const { state, candidates } = await openMulti(host); await state.activateCandidate(candidates[0]); state.selectCommit('WORKTREE', false);
     expect(host.diff).toHaveBeenCalledOnce(); const previousRequest = host.diff.mock.calls[0][0].requestId;
-    const preview = node(state.localChanges.previewElement), message = required(root, '[data-action="local-commit-message"]');
-    message.value = 'Keep draft and usable composer'; message.setSelectionRange(2, 9, 'forward'); message.fire('input');
+    const preview = node(state.localChanges.previewElement);
     host.openRepository.mockRejectedValueOnce({ code: 'IO', message: 'Fixture candidate unavailable' });
     expect(await state.activateCandidate(candidates[1])).toBe(false); await settle(); paint();
     expect(state.repo?.path).toBe(A); expect(state.localChanges.previewElement).toBe(preview); expect(host.unlistenRepository).not.toHaveBeenCalled();
@@ -511,26 +531,7 @@ describe('App workspace integration with fixture-only repositories', () => {
     expect(preview.textContent).not.toContain('stale-owner-only'); expect(preview.querySelector('.loading-state')).not.toBeNull();
     patch.resolve({ patch: '@@ -1 +1 @@\n-before\n+kept-a-preview\n', binary: false, truncated: false, oldContent: 'before', newContent: 'kept-a-preview' }); await settle(); paint();
     expect(preview.textContent).toContain('kept-a-preview'); expect(preview.querySelector('.loading-state')).toBeNull();
-    expect(message.value).toBe('Keep draft and usable composer'); expect([message.selectionStart, message.selectionEnd, message.selectionDirection]).toEqual([2, 9, 'forward']);
-    const index = deferred<string | null>(); host.workingIndex.mockImplementationOnce(() => index.promise);
-    const control = required(root, '[data-action="commit-staged"]'); expect(control.disabled).toBe(false); control.fire('click'); await settle();
-    expect(host.workingIndex).toHaveBeenCalledOnce(); index.resolve(null); await settle();
-    expect(host.workingAction).not.toHaveBeenCalled(); expect(host.action).not.toHaveBeenCalled();
-  });
-
-  it('does not execute a staged commit from an earlier A generation after A-B-A while its index request is pending', async () => {
-    const host = new FakeHost(); host.repository(A).trusted = true; host.files.set(A, [changedFile('staged.ts', true)]);
-    const index = deferred<string | null>(); host.workingIndex.mockImplementationOnce(() => index.promise);
-    const { state, candidates, root } = await openMulti(host); await state.activateCandidate(candidates[0]); await settle(); paint();
-    const generation = state.openGeneration, message = required(root, '[data-action="local-commit-message"]');
-    message.value = 'Do not send stale commit'; message.fire('input');
-    required(root, '[data-action="commit-staged"]').fire('click'); await settle();
-    expect(host.workingIndex).toHaveBeenCalledOnce(); const indexRequest = host.workingIndex.mock.calls[0][1];
-    await state.activateCandidate(candidates[1]); await state.activateCandidate(candidates[0]); await settle(); paint();
-    expect(state.openGeneration).toBeGreaterThan(generation); expect(host.cancel).toHaveBeenCalledWith(indexRequest);
-    index.resolve('old-index'); await settle(); paint();
-    expect(host.workingAction).not.toHaveBeenCalled(); expect(host.action).not.toHaveBeenCalled();
-    expect(state.repo?.path).toBe(A); expect(message.value).toBe('Do not send stale commit'); expect(required(root, '[data-action="commit-staged"]').disabled).toBe(false);
+    expect(state.localOpen).toBe(true); expect(host.action).not.toHaveBeenCalled();
   });
 
   it('restores the graph on both axes after a hidden document and honors newer user scroll instead of deferred restoration', async () => {

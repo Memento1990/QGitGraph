@@ -9,7 +9,7 @@ export interface RepositoryToolbarContext {
   loading: boolean; refreshLabel: Localizable; settings: AppSettings;
 }
 export interface RepositoryToolbarCallbacks {
-  branch(anchor: HTMLElement): void; sync(): void; commit(): void;
+  branch(anchor: HTMLElement): void;
   refresh(): void; more(anchor: HTMLElement): void;
 }
 export class RepositoryToolbar {
@@ -18,20 +18,14 @@ export class RepositoryToolbar {
   private title = el('strong', 'repository-toolbar-name');
   private branch: HTMLButtonElement;
   private tracking = el('span', 'repository-toolbar-tracking mono');
-  private sync: HTMLButtonElement;
-  private commit: HTMLButtonElement;
-  private count = el('span', 'repository-toolbar-count');
   private more: HTMLButtonElement;
   constructor(callbacks: RepositoryToolbarCallbacks) {
     setAttribute(this.element, 'aria-label', m('repository'));
     this.branch = button(m('branch'), () => callbacks.branch(this.branch), 'branch', 'repository-toolbar-branch');
     this.branch.dataset.action = 'checkout-branch'; this.branch.setAttribute('aria-haspopup', 'dialog');
-    this.sync = button(m('sync'), () => callbacks.sync(), 'refresh', 'repository-toolbar-sync'); this.sync.dataset.action = 'sync';
-    this.commit = button(m('commit'), () => callbacks.commit(), 'check', 'repository-toolbar-commit'); this.commit.dataset.action = 'show-local-commit';
-    this.commit.append(this.count);
     this.refreshButton = button(m('refresh'), () => callbacks.refresh(), 'refresh', '', true); this.refreshButton.dataset.action = 'refresh';
     this.more = button(m('more'), () => callbacks.more(this.more), 'more', '', true); this.more.dataset.action = 'more-git-actions';
-    this.element.append(icon('branch'), this.title, this.branch, this.tracking, el('span', 'spacer'), this.sync, this.commit, this.refreshButton, this.more);
+    this.element.append(icon('branch'), this.title, this.branch, this.tracking, el('span', 'spacer'), this.refreshButton, this.more);
   }
   update(context: RepositoryToolbarContext): void {
     const { repository: repo, working } = context;
@@ -42,9 +36,6 @@ export class RepositoryToolbar {
     setAttribute(this.branch, 'aria-label', m('branch'));
     this.tracking.textContent = working?.trackingKnown && working.upstream ? `↑${working.ahead} ↓${working.behind}` : '';
     setAttribute(this.tracking, 'title', working?.upstream ?? '');
-    this.count.textContent = working ? String(working.files.filter(file => file.staged).length || '') : '';
-    this.sync.disabled = !repo || repo.bare || context.busy || context.loading;
-    this.commit.disabled = !repo || repo.bare || context.busy;
     this.branch.disabled = !repo || context.busy || context.loading;
     this.more.disabled = !repo || context.busy;
     this.refreshButton.disabled = !repo;

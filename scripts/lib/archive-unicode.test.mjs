@@ -9,8 +9,8 @@ test('Windows source copy and ZIP preserve UTF-8 manifest paths and exact file b
   const root = await mkdtemp(join(tmpdir(), 'qgitgraph-unicode-archive-'));
   try {
     const source = join(root, 'source'), target = join(root, 'copy');
-    const relative = 'tools/taskboard/启动任务看板.cmd';
-    await mkdir(join(source, 'tools/taskboard'), { recursive: true });
+    const relative = 'docs/中文示例/启动示例.cmd';
+    await mkdir(join(source, 'docs/中文示例'), { recursive: true });
     await writeFile(join(source, relative), Buffer.from('@echo off\r\nrem 中文字符保持原始字节\r\n'));
     const item = { ...(await fingerprint(join(source, relative))), path: relative };
     const manifest = join(root, 'files.json');

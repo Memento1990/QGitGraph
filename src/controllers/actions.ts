@@ -1,7 +1,7 @@
 import { shallowReactive } from 'vue';
 import type {
   ActionKind, ActionResult, AppSettings, CommitDetail, GitAction, Host, Repository,
-  RepositorySnapshot, SignaturePolicy, WorkingAction,
+  RepositorySnapshot, SignaturePolicy,
 } from '../shared/protocol';
 import { actionLabel, m } from '../i18n/actions';
 import { errorText } from '../lib/format';
@@ -12,7 +12,7 @@ const localizedFailure = (message: Localizable): LocalizedError => new Localized
 /** An activation, not just a repository ID: reopening A after A → B → A is a different binding. */
 export interface ActionBinding { repoId: string; path: string; generation: number }
 export interface ControllerResult {
-  binding: ActionBinding; action: GitAction | WorkingAction; result: ActionResult;
+  binding: ActionBinding; action: GitAction; result: ActionResult;
   status: 'completed' | 'started' | 'paused'; snapshot: RepositorySnapshot;
 }
 export interface ActionControllerDeps {
@@ -80,11 +80,12 @@ export function acquireControllerWrite(deps: ActionControllerDeps, owner: symbol
 export function releaseControllerWrite(deps: ActionControllerDeps, owner: symbol): void {
   if (lockFor(deps.host).owner === owner) lockFor(deps.host).owner = null;
 }
-export function captureActionBinding(deps: ActionControllerDeps): ActionBinding | null {
+type SnapshotSource = Pick<ActionControllerDeps, 'getRepository' | 'getGeneration' | 'getSnapshot'>;
+export function captureActionBinding(deps: SnapshotSource): ActionBinding | null {
   const repo = deps.getRepository();
   return repo ? { repoId: repo.id, path: repo.path, generation: deps.getGeneration() } : null;
 }
-export function actionBindingCurrent(deps: ActionControllerDeps, binding: ActionBinding): boolean {
+export function actionBindingCurrent(deps: SnapshotSource, binding: ActionBinding): boolean {
   const repo = deps.getRepository();
   return repo?.id === binding.repoId && repo.path === binding.path && deps.getGeneration() === binding.generation;
 }
@@ -94,12 +95,12 @@ export function snapshotSignature(snapshot: RepositorySnapshot): string {
   return JSON.stringify([snapshot.fingerprint, snapshot.repository.id, snapshot.repository.path, snapshot.repository.head,
     snapshot.repository.branch, snapshot.repository.bare, snapshot.working, snapshot.refs, snapshot.remotes, snapshot.stashes]);
 }
-export function captureActionSnapshot(deps: ActionControllerDeps): ActionSnapshotCapture | null {
+export function captureActionSnapshot(deps: SnapshotSource): ActionSnapshotCapture | null {
   const binding = captureActionBinding(deps), snapshot = deps.getSnapshot(), repo = deps.getRepository();
   return binding && snapshot && snapshot.repository.id === binding.repoId && snapshot.repository.path === binding.path
     && snapshot.repository.head === repo?.head ? { binding, snapshot, signature: snapshotSignature(snapshot) } : null;
 }
-export function actionSnapshotMatches(deps: ActionControllerDeps, capture: ActionSnapshotCapture): boolean {
+export function actionSnapshotMatches(deps: SnapshotSource, capture: ActionSnapshotCapture): boolean {
   const repo = deps.getRepository(), snapshot = deps.getSnapshot();
   return actionBindingCurrent(deps, capture.binding) && snapshot === capture.snapshot && snapshotSignature(snapshot) === capture.signature
     && repo?.head === snapshot.repository.head && repo.branch === snapshot.repository.branch && repo.bare === snapshot.repository.bare;
@@ -114,7 +115,7 @@ export async function verifyActionSnapshot(deps: ActionControllerDeps, capture: 
 }
 /** Never refresh a newly activated repository with the result of an obsolete request. */
 export async function runControllerWrite(
-  deps: ActionControllerDeps, capture: ActionSnapshotCapture, action: GitAction | WorkingAction,
+  deps: ActionControllerDeps, capture: ActionSnapshotCapture, action: GitAction,
   execute: () => Promise<ActionResult>, cancelled: () => boolean,
 ): Promise<ControllerResult | null> {
   if (!actionSnapshotCurrent(deps, capture) || cancelled()) throw new LocalizedError(controllerMessages.m('stale'));

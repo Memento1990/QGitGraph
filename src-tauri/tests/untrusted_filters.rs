@@ -14,6 +14,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod support;
+
 const FILE: &str = "tracked.txt";
 
 struct Fixture {
@@ -41,7 +43,7 @@ impl Fixture {
     fn new() -> Self {
         let root = tempfile::Builder::new()
             .prefix("qgitgraph-untrusted-filters-")
-            .tempdir()
+            .tempdir_in(support::scratch())
             .unwrap();
         let home = root.path().join("isolated home");
         let path = root.path().join("worktree with spaces");
