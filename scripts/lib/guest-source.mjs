@@ -59,6 +59,8 @@ export function checkedLocalPaths(entry, fromInput = false) {
   for (const folder of [paths.src, paths.tmp, paths.input, dirname(entry)]) checkLocalDirectory(folder);
   regular(entry);
   assert(!lstatSync(join(paths.src, '.git'), { throwIfNoEntry: false }), message);
+  const barrier = join(paths.work, '.git'), expected = 'not-a-repository:' + process.env.QG_SANDBOX_RUN_ID;
+  assert(regular(barrier).size === expected.length && readFileSync(barrier, 'ascii') === expected, message);
   const marker = join(paths.work, '.fixture-run');
   assert(regular(marker).size === 36 && readFileSync(marker, 'utf8') === process.env.QG_SANDBOX_RUN_ID, message);
   return paths;

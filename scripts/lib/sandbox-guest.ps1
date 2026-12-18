@@ -100,6 +100,10 @@ try {
   $env:TMP=Join-Path $work 'tmp';$env:TEMP=$env:TMP;$env:TMPDIR=$env:TMP
   $env:QG_SANDBOX_RUN_ID=$RunId
   [IO.File]::WriteAllText("$work/.fixture-run",$RunId)
+  # GitService clears inherited GIT_* values. A non-repository gitfile stops parent discovery even then.
+  $boundary="$work/.git"
+  $guard=[IO.File]::Open($boundary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try {$bytes=[Text.Encoding]::ASCII.GetBytes("not-a-repository:$RunId");$guard.Write($bytes,0,$bytes.Length)} finally {$guard.Dispose()}
   $env:HOME=Join-Path $work 'home';$null=New-Item -ItemType Directory -Path $env:HOME
   $env:XDG_CONFIG_HOME=Join-Path $env:HOME '.config';$env:GIT_CEILING_DIRECTORIES=$work
   Unpack 'project' "$work/src"; Unpack 'git' $gitdir
@@ -111,6 +115,14 @@ try {
   function SourceCheck([string]$which,[string]$phase) {
     Run "source-$which-$phase" $node @($paths['guest-source.mjs'],$which,$phase)
   }
+  $ceiling=$env:GIT_CEILING_DIRECTORIES
+  try {
+    $env:GIT_CEILING_DIRECTORIES=$null
+    $ErrorActionPreference='Continue'
+    $probe=& "$gitdir/cmd/git.exe" -C "$work/tmp" rev-parse --show-toplevel 2>&1
+    $code=$LASTEXITCODE
+  } finally {$env:GIT_CEILING_DIRECTORIES=$ceiling;$ErrorActionPreference='Stop'}
+  Check ($code -eq 128 -and ($probe -join ' ') -match 'invalid gitfile format' -and [IO.File]::ReadAllText($boundary) -ceq "not-a-repository:$RunId") 'discovery boundary'
   SourceCheck 'project' 'source'
   Unpack 'deps' "$work/src";SourceCheck 'project' 'deps'
   Check ((Test-Path "$inp/promoted.sha256") -eq $paths.ContainsKey('promoted.sha256') -and ($compare -or !$paths.ContainsKey('promoted.sha256'))) 'unexpected promotion marker'

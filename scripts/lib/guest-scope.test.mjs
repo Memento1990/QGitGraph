@@ -117,3 +117,10 @@ test('pure: local lifecycle needs a real wizard, system launch, old state and ve
   assert(!install.includes('$cache="$env:LOCALAPPDATA'));
   assert(install.includes('Assert-OwnedProfile') && install.includes('InspectInstall $path $BinaryHash'));
 });
+
+test('pure: local Git discovery must stop before reaching the checkout even after Git filters its environment', () => {
+  const barrier = guest.indexOf('"$work/.git"');
+  assert(barrier > guest.indexOf('nonempty output') && barrier < guest.indexOf("Unpack 'project'"), 'missing physical discovery boundary');
+  assert(guest.includes('not-a-repository:') && guest.includes('discovery boundary'));
+  assert(guest.includes('GIT_CEILING_DIRECTORIES'));
+});
