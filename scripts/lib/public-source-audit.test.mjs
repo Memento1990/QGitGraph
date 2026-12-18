@@ -3,6 +3,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { checkLocalDirectory, isolatedAuditParent } from './guest-source.mjs';
 import { assertFixtureDirectory } from './sandbox.mjs';
 import { dirname, join } from 'node:path';
 import { auditPath, auditPublicSource, auditText, parseAuditArgs } from '../audit-public-source.mjs';
@@ -12,6 +13,21 @@ import { gitExecutable, isolatedEnvironment, sha256 } from './run.mjs';
 const entry = (path, text) => ({ path, bytes: Buffer.byteLength(text), sha256: sha256(text) });
 const manifest = files => ({ schemaVersion: 1, kind: 'reviewed-source-manifest', files });
 async function put(root, path, bytes) { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), bytes); }
+async function withCandidate(work) {
+  return temporary(async directory => {
+    const paths = assertFixtureDirectory(directory);
+    const parent = isolatedAuditParent(process.env.LOCALAPPDATA, paths);
+    checkLocalDirectory(parent);
+    const isolated = await mkdtemp(join(parent, 'qg-audit-' + process.env.QG_SANDBOX_RUN_ID + '-'));
+    try {
+      checkLocalDirectory(isolated);
+      return await work(directory, isolated);
+    } finally {
+      checkLocalDirectory(isolated);
+      await rm(isolated, { recursive: true });
+    }
+  });
+}
 async function temporary(work) {
   assertFixtureDirectory(tmpdir());
   const directory = await mkdtemp(join(tmpdir(), 'qgitgraph-source-audit-'));
@@ -163,10 +179,10 @@ test('reviewed manifests cannot exempt docs, Vue secrets, private filenames or p
   }
 }));
 
-test('fresh isolated candidate, audit and archive list share identical source hashes without touching the index', () => temporary(async directory => {
+test('fresh isolated candidate, audit and archive list share identical source hashes without touching the index', () => withCandidate(async (directory, isolated) => {
   const { root, git } = await repository(directory); const vue = '<template>candidate</template>\n';
   await put(root, 'src/App.vue', vue); git('add', '--', 'src/App.vue'); await put(root, 'src/App.vue', 'dirty copy');
-  const before = await indexBytes(root); const candidate = join(directory, 'candidate');
+  const before = await indexBytes(root); const candidate = join(isolated, 'candidate');
   const audited = await auditPublicSource({ root, writeCandidate: candidate, output: join(directory, 'audit.json') });
   assert.equal(await readFile(join(candidate, 'src/App.vue'), 'utf8'), vue);
   assert.equal((JSON.parse(await readFile(join(candidate, CANDIDATE_MANIFEST), 'utf8'))).kind, 'reviewed-source-manifest');
@@ -175,7 +191,7 @@ test('fresh isolated candidate, audit and archive list share identical source ha
   assert.deepEqual(await archiveFileList(candidate, list), audited.files);
   assert.deepEqual((JSON.parse(await readFile(list, 'utf8'))).files, audited.files);
   assert.deepEqual(await indexBytes(root), before);
-  const second = join(directory, 'second-candidate');
+  const second = join(isolated, 'second-candidate');
   assert.deepEqual((await auditPublicSource({ candidateRoot: candidate, writeCandidate: second })).files, audited.files);
   await assert.rejects(auditPublicSource({ candidateRoot: candidate, writeCandidate: join(candidate, 'nested') }), /isolated from the source/);
   await assert.rejects(auditPublicSource({ root, writeCandidate: candidate }), /EEXIST/);
@@ -184,19 +200,19 @@ test('fresh isolated candidate, audit and archive list share identical source ha
   await assert.rejects(archiveFileList(candidate, join(directory, 'changed-list.json')), /differs from its reviewed manifest/);
 }));
 
-test('explicit isolated candidates scan all files and reject worktree recursion or hidden local data', () => temporary(async directory => {
+test('explicit isolated candidates scan all files and reject worktree recursion or hidden local data', () => withCandidate(async (directory, isolated) => {
   const { root } = await repository(directory);
   await assert.rejects(auditPublicSource({ candidateRoot: root }), /isolated outside/);
   const nested = join(root, 'candidate'); await mkdir(nested);
   await assert.rejects(auditPublicSource({ candidateRoot: nested }), /isolated outside/);
-  const candidate = join(directory, 'isolated'); await mkdir(candidate); await put(candidate, 'src/App.vue', '<template>safe</template>');
+  const candidate = join(isolated, 'isolated'); await mkdir(candidate); await put(candidate, 'src/App.vue', '<template>safe</template>');
   assert.equal((await auditPublicSource({ candidateRoot: candidate })).fileCount, 1);
   await put(candidate, 'src/.local/usage/raw.jsonl', 'fixture');
   await assert.rejects(auditPublicSource({ candidateRoot: candidate }), /Excluded output/);
   await assert.rejects(auditPublicSource({ root, writeCandidate: join(root, 'artifacts/candidate') }), /isolated from the source/);
 }));
 
-test('audit, archive and candidate outputs cannot overwrite public source or sealed candidate files', () => temporary(async directory => {
+test('audit, archive and candidate outputs cannot overwrite public source or sealed candidate files', () => withCandidate(async (directory, isolated) => {
   const { root } = await repository(directory); const before = await readFile(join(root, 'src/old.ts'));
   for (const output of [join(root, 'docs/audit.json'), join(root, 'src/old.ts'), join(root, '.git/index')]) {
     await assert.rejects(auditPublicSource({ root, output }), /inside public source/);
@@ -204,7 +220,7 @@ test('audit, archive and candidate outputs cannot overwrite public source or sea
   }
   const output = join(directory, 'audit.json'); await auditPublicSource({ root, output });
   await assert.rejects(auditPublicSource({ root, output }), /EEXIST/);
-  const candidate = join(directory, 'candidate'); await auditPublicSource({ root, writeCandidate: candidate });
+  const candidate = join(isolated, 'candidate'); await auditPublicSource({ root, writeCandidate: candidate });
   await assert.rejects(auditPublicSource({ candidateRoot: candidate, output: join(candidate, 'src/report.json') }), /separate from the candidate/);
   await assert.rejects(archiveFileList(candidate, join(candidate, 'docs/list.json')), /public source|candidate/);
   assert.deepEqual(await readFile(join(root, 'src/old.ts')), before);

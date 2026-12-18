@@ -81,3 +81,13 @@ test('pure: Git and desktop executables use only the controller’s fixed local 
     assert.throws(() => ux.localExecutable(work, file, role), /Local L3/);
   }
 });
+
+test('pure: archive candidates are separate from Git worktrees and constrained to this run', () => {
+  const { isolatedAuditParent } = source;
+  const base = path.join('C:/TestUser', 'Local');
+  const paths = source.localPaths(env, runner);
+  assert.equal(isolatedAuditParent(base, paths), path.join(base, 'Temp'));
+  for (const dir of [project, src, work, tmp, input, output, 'C:/', 'C:/Local/../Local', '//server/share', '']) {
+    assert.throws(() => isolatedAuditParent(dir, paths));
+  }
+});

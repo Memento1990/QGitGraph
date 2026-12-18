@@ -28,6 +28,14 @@ export function localPaths(env, entry, fromInput = false) {
   return { work, input, src, tmp, output: join(base, id, 'output') };
 }
 
+// Only synthetic, non-Git archive candidates need a parent outside the checkout.
+export function isolatedAuditParent(local, paths) {
+  const dir = localPath(local), project = dirname(dirname(dirname(dirname(paths.work))));
+  const relative = win32.relative(project, dir);
+  assert(win32.isAbsolute(relative) || relative.startsWith('..' + win32.sep), message);
+  return join(dir, 'Temp');
+}
+
 // Inspect ancestors first; the last components of a new fixture may not exist yet.
 export function checkLocalDirectory(directory, allowMissing = false) {
   const parents = [];
