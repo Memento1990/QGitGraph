@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRenderer, createSSRApp, defineComponent, h, nextTick, reactive, ssrContextKey, type Component } from 'vue';
 import * as Vue from 'vue';
 import { renderToString } from 'vue/server-renderer';
-import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
+import { compileScript, compileTemplate, parse, registerTS } from '@vue/compiler-sfc';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -16,6 +16,7 @@ import { DEFAULT_SETTINGS, type Commit, type GitRef, type Host, type Repository 
 
 // Exercise the actual SFC setup and compiled template with Vue's client renderer.
 // Only template compilation differs from Vitest's default node/SSR transform.
+registerTS(() => ts);
 function client(component: Component, file: string): Component {
   const filename = fileURLToPath(new URL(file, import.meta.url));
   const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename });
@@ -26,6 +27,7 @@ function client(component: Component, file: string): Component {
   const javascript = ts.transpileModule(result.code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   target.render = new Function('Vue', javascript)(Vue); delete target.ssrRender; return component;
 }
+for (const [path, component] of Object.entries(import.meta.glob('../src/components/ui/**/*.vue', { eager: true, import: 'default' }))) client(component as Component, path);
 const HistoryPanel = client(HistorySfc, '../src/components/HistoryPanel.vue');
 const CommitInspector = client(InspectorSfc, '../src/components/CommitInspector.vue');
 client(FileTreeSfc, '../src/components/FileTree.vue');

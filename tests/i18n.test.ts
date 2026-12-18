@@ -4,7 +4,7 @@ import { effectiveSettings, normalizeState, StateStore } from '../src/lib/state'
 import { CONFIG_IMPORT_EXCLUDED_SETTINGS, GLOBAL_ONLY_SETTINGS, normalizeSettings, normalizeSettingsPatch, prepareConfigImport, settingsIssuesText, validateSettingsPatch } from '../src/lib/settings-schema';
 import { defineMessages, getLanguage, getLocale, initI18n, onLocaleChange, resolveLocale, resolveText, setLanguage } from '../src/lib/i18n';
 import { dateText, errorMessage, errorText, formatDate, formatFullDate, formatNumber, fullDateText, numberText, scopeText } from '../src/lib/format';
-import { ACTION_GROUPS, ACTION_LABELS, GitActions, actionPreflightText, type ActionContext } from '../src/ui/actions';
+import { ACTION_GROUPS, ACTION_LABELS, createActionsController, actionPreflight } from '../src/controllers/actions';
 import type { Host } from '../src/shared/protocol';
 
 const fixture = defineMessages('test', {
@@ -124,12 +124,13 @@ describe('locale-sensitive cached formatting and precise error summaries', () =>
     expect(errorMessage('Cancel')).toBe('Cancel'); expect(errorMessage(new Error('Use raw details'))).toBe('Use raw details');
   });
   it('uses stable action group/action IDs and preserves scope/reference names across translation', () => {
-    const groups = ACTION_GROUPS.map(group => group.id); const ctx = { repo: null, settings: DEFAULT_SETTINGS, refs: [], remotes: [], stashes: [], selected: null, working: null } satisfies ActionContext;
-    const actions = new GitActions({} as Host, { context: () => ctx, execute: async () => null, error: () => {}, changed: () => {}, toast: () => {} });
+    const groups = ACTION_GROUPS.map(group => group.id); const ctx = { host: {} as Host, getRepository: () => null,
+      getSnapshot: () => null, getSettings: () => DEFAULT_SETTINGS, getGeneration: () => 1, onRefresh: () => {} };
+    const actions = createActionsController(ctx);
     initI18n('en'); expect(resolveText(ACTION_LABELS['branch-create'])).toBe('Create branch');
-    const failure = actionPreflightText('merge', ctx)!; const item = actions.item('branch-create')!;
+    const failure = actionPreflight('merge', ctx)!; const item = actions.bind('branch-create');
     setLanguage('zh-CN'); expect(resolveText(ACTION_LABELS['branch-create'])).toBe('创建分支'); expect(ACTION_GROUPS.map(group => group.id)).toEqual(groups);
-    expect(item.dataAction).toBe('create-branch'); expect(resolveText(item.label)).toBe('创建分支'); expect(resolveText(failure)).toBe('请先打开仓库，再执行 Git 操作。');
+    expect(item.kind).toBe('branch-create'); expect(resolveText(item.label)).toBe('创建分支'); expect(resolveText(failure)).toBe('请先打开仓库，再执行 Git 操作。');
     expect(resolveText(scopeText({ kind: 'refs', refs: ['refs/heads/Apply 保存'] }))).toBe('Apply 保存');
     expect(resolveText(scopeText({ kind: 'glob', include: ['feature/*'], exclude: ['feature/old'] }))).toBe('feature/*，排除 feature/old');
   });

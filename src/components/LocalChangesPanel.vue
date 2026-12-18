@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue';
+import DisclosureButton from '@/components/ui/DisclosureButton.vue';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Notice } from '@/components/ui/feedback';
+import { computed, nextTick, ref, useId, watch } from 'vue';
 import { Check, ChevronDown, FileText, ShieldAlert } from 'lucide-vue-next';
 import type { LocalChangesController, LocalDiffSelection } from '../controllers/local-changes';
 import { localControllerMessages as labels } from '../controllers/local-changes';
 import { controllerMessages } from '../controllers/actions';
 import { m } from '../i18n/local-changes';
-import { localFileLabel, localFileStatus, type LocalChangeEntry } from '../lib/local-changes';
+import { localFileLabel, localFileStatus, LOCAL_VIRTUAL_THRESHOLD, type LocalChangeEntry } from '../lib/local-changes';
 import { countWorkingFiles } from '../lib/status';
 import { resolveText, type Localizable } from '../lib/i18n';
 import { useLocale } from '../lib/vue-locale';
@@ -35,33 +39,77 @@ function fileTitle(entry: LocalChangeEntry): string {
 function selected(entry: LocalChangeEntry): boolean { return state.value.selected?.group === entry.group && state.value.selected.path === entry.file.path; }
 function basename(path: string): string { return path.slice(path.lastIndexOf('/') + 1); }
 function directory(path: string): string { return path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : text(labels.m('root')); }
-function moveFocus(event: KeyboardEvent): void {
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || event.ctrlKey || event.metaKey || event.altKey) return;
-  const target = event.target as HTMLElement;
-  if (!target.matches('.ch-file-open')) return;
-  const controls = Array.from(event.currentTarget instanceof Element ? event.currentTarget.querySelectorAll<HTMLButtonElement>('.ch-file-open') : []);
-  const index = controls.indexOf(target as HTMLButtonElement);
-  const next = event.key === 'Home' ? 0 : event.key === 'End' ? controls.length - 1 : Math.max(0, Math.min(controls.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
-  event.preventDefault(); controls[next]?.focus();
+// Keep the three sticky headers. Window only the file buttons inside each group.
+const list = ref<HTMLElement>(), scroll = ref(0), height = ref(500);
+const virtual = computed(() => groups.value.reduce((sum, group) => sum + group.size, 0) >= LOCAL_VIRTUAL_THRESHOLD);
+const rowHeight = 34, headerHeight = 32;
+const groups = computed(() => {
+  let top = 7, index = 0;
+  return state.value.groups.map(group => {
+    const size = state.value.collapsed.has(group.id) ? 0 : group.entries.length;
+    const result = { ...group, top: top + headerHeight, index, size };
+    top += headerHeight + size * rowHeight + 8; index += size;
+    return result;
+  });
+});
+watch(groups, value => {
+  const last = value.at(-1);
+  if (!last || !list.value) return;
+  const limit = Math.max(0, last.top + last.size * rowHeight + 14 - height.value);
+  if (scroll.value > limit) list.value.scrollTop = scroll.value = limit;
+});
+const visible = computed(() => groups.value.map(group => {
+  const first = virtual.value ? Math.min(group.size, Math.max(0, Math.floor((scroll.value - group.top) / rowHeight) - 6)) : 0;
+  const last = virtual.value ? Math.min(group.size, Math.max(0, Math.ceil((scroll.value + height.value - group.top) / rowHeight) + 6)) : group.size;
+  return { ...group, first, rows: group.entries.slice(first, last), padding: virtual.value ? { paddingTop: first * rowHeight + 'px', paddingBottom: (group.size - last) * rowHeight + 'px' } : undefined };
+}));
+function measure(): void {
+  if (!list.value?.clientHeight) return;
+  height.value = list.value.clientHeight; scroll.value = list.value.scrollTop;
+}
+watch(list, (element, _, cleanup) => {
+  measure();
+  if (!element || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(measure); observer.observe(element); cleanup(() => observer.disconnect());
+}, { flush: 'post' });
+watch(() => repo.value?.id, () => {
+  scroll.value = 0;
+  if (list.value) { list.value.scrollTop = 0; list.value.scrollLeft = 0; }
+});
+async function moveFocus(event: KeyboardEvent): Promise<void> {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+  const target = event.target as HTMLElement, element = list.value;
+  if (!element || !target.matches('.ch-file-open')) return;
+  const index = Number(target.dataset.fileIndex), count = groups.value.reduce((sum, group) => sum + group.size, 0);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : Math.max(0, Math.min(count - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+  const group = groups.value.find(item => item.index <= next && next < item.index + item.size); if (!group) return;
+  event.preventDefault();
+  if (virtual.value) {
+    const top = group.top + (next - group.index) * rowHeight;
+    if (top < element.scrollTop + headerHeight) element.scrollTop = Math.max(0, top - headerHeight);
+    else if (top + rowHeight > element.scrollTop + element.clientHeight) element.scrollTop = top + rowHeight - element.clientHeight;
+    measure(); await nextTick();
+  }
+  element.querySelector<HTMLElement>('[data-file-index="' + next + '"]')?.focus();
 }
 </script>
 
 <template>
   <section class="ch-panel" :aria-labelledby="`${id}-title`" data-testid="local-changes-panel" :data-repo="repo?.id">
-    <header class="ch-header"><div class="ch-title-wrap"><h2 :id="`${id}-title`" class="ch-title">{{ text(m('title')) }}</h2><span class="ch-count" :aria-label="text(blocked ? m('unknown') : m('changed', { count }))">{{ blocked ? '—' : count }}</span></div><span class="ch-local-note">{{ text(labels.m('localOnly')) }}</span></header>
-    <div v-if="repo && !repo.trusted" class="ch-trust" role="note"><ShieldAlert :size="16" aria-hidden="true" /><div><p>{{ text(labels.m('trust')) }}</p><button class="wb-button" type="button" @click="emit('trust')">{{ text(controllerMessages.m('untrusted')) }}</button></div></div>
-    <div v-if="!repo || repo.bare || blocked" class="ch-empty" role="status"><ShieldAlert v-if="blocked" :size="22" aria-hidden="true" /><strong>{{ text(!repo ? m('noRepository') : repo.bare ? m('bare') : labels.m('blocked')) }}</strong><p>{{ text(!repo ? m('chooseRepository') : repo.bare ? m('bareHint') : m('unknownHint')) }}</p></div>
-    <div v-else class="ch-files" :aria-label="text(m('fileList'))" @keydown="moveFocus">
-        <div v-if="!count" class="ch-empty" role="status"><Check :size="22" aria-hidden="true" /><h3>{{ text(m('clean')) }}</h3><p>{{ text(m('cleanHint')) }}</p></div>
+    <header class="ch-header"><div class="ch-title-wrap"><h2 :id="`${id}-title`" class="ch-title">{{ text(m('title')) }}</h2><Badge class="ch-count" :aria-label="text(blocked ? m('unknown') : m('changed', { count }))">{{ blocked ? '—' : count }}</Badge></div><span class="ch-local-note">{{ text(labels.m('localOnly')) }}</span></header>
+    <Notice v-if="repo && !repo.trusted" class="ch-trust" role="note"><ShieldAlert :size="16" aria-hidden="true" /><div><p>{{ text(labels.m('trust')) }}</p><Button class="wb-button" type="button" @click="emit('trust')">{{ text(controllerMessages.m('untrusted')) }}</Button></div></Notice>
+    <Notice v-if="!repo || repo.bare || blocked" class="ch-empty" role="status"><ShieldAlert v-if="blocked" :size="22" aria-hidden="true" /><strong>{{ text(!repo ? m('noRepository') : repo.bare ? m('bare') : labels.m('blocked')) }}</strong><p>{{ text(!repo ? m('chooseRepository') : repo.bare ? m('bareHint') : m('unknownHint')) }}</p></Notice>
+    <div v-else ref="list" class="ch-files" @scroll="measure" :aria-label="text(m('fileList'))" @keydown="moveFocus">
+        <Notice v-if="!count" class="ch-empty" role="status"><Check :size="22" aria-hidden="true" /><h3>{{ text(m('clean')) }}</h3><p>{{ text(m('cleanHint')) }}</p></Notice>
         <template v-else>
-          <section v-for="group in state.groups" :key="group.id" class="ch-group" :data-group="group.id" :aria-labelledby="`${id}-${group.id}-heading`">
+          <section v-for="group in visible" :key="group.id" class="ch-group" :data-group="group.id" :aria-labelledby="`${id}-${group.id}-heading`">
             <div class="ch-group-header">
-              <button :id="`${id}-${group.id}-heading`" class="ch-group-toggle" type="button" :aria-expanded="!state.collapsed.has(group.id)" :aria-controls="`${id}-${group.id}-files`" :aria-label="text(m(state.collapsed.has(group.id) ? 'expandGroup' : 'collapseGroup', { group: m(group.id) }))" @click="controller.toggleGroup(group.id)"><ChevronDown :size="12" class="ch-chevron" :class="{ 'ch-chevron--closed': state.collapsed.has(group.id) }" aria-hidden="true" /><span class="ch-group-dot" :class="`ch-group-dot--${group.id}`" aria-hidden="true" /><span>{{ text(m(group.id)) }}</span><span class="ch-group-count">{{ group.entries.length }}</span></button>
+              <DisclosureButton :id="`${id}-${group.id}-heading`" class="ch-group-toggle" type="button" :expanded="!state.collapsed.has(group.id)" :aria-controls="`${id}-${group.id}-files`" :aria-label="text(m(state.collapsed.has(group.id) ? 'expandGroup' : 'collapseGroup', { group: m(group.id) }))" @click="controller.toggleGroup(group.id)"><ChevronDown :size="12" class="ch-chevron" :class="{ 'ch-chevron--closed': state.collapsed.has(group.id) }" aria-hidden="true" /><span class="ch-group-dot" :class="`ch-group-dot--${group.id}`" aria-hidden="true" /><span>{{ text(m(group.id)) }}</span><Badge class="ch-group-count">{{ group.entries.length }}</Badge></DisclosureButton>
             </div>
-            <ul v-if="!state.collapsed.has(group.id)" :id="`${id}-${group.id}-files`" class="ch-file-list">
-              <li v-for="entry in group.entries" :key="entry.key" class="ch-file-row" :class="{ 'ch-file-row--selected': selected(entry) }" :data-path="entry.file.path" :data-group="entry.group">
-                <button type="button" class="ch-file-main ch-file-open" :title="fileTitle(entry)" @contextmenu.prevent.stop="fileContext(entry)" :aria-label="text(controller.ariaLabel(entry.group, entry.file.path))" :aria-pressed="selected(entry)" @click="openDiff(entry)"><FileText :size="13" class="ch-file-icon" aria-hidden="true" /><span class="ch-file-label"><span class="ch-file-name">{{ basename(entry.file.path) }}</span><span class="ch-file-path">{{ directory(entry.file.path) }}</span></span></button>
-                <span class="ch-file-status" :data-status="localFileStatus(entry)" :aria-label="text(m('fileStatus', { status: localFileStatus(entry), path: entry.file.path }))">{{ localFileStatus(entry) }}</span>
+            <ul v-if="!state.collapsed.has(group.id)" :id="`${id}-${group.id}-files`" class="ch-file-list" :style="group.padding">
+              <li v-for="(entry, offset) in group.rows" :aria-setsize="group.entries.length" :aria-posinset="group.first + offset + 1" :key="entry.key" class="ch-file-row" :class="{ 'ch-file-row--selected': selected(entry) }" :data-path="entry.file.path" :data-group="entry.group">
+                <Button type="button" class="ch-file-main ch-file-open" :data-file-index="String(group.index + group.first + offset)" :title="fileTitle(entry)" @contextmenu.prevent.stop="fileContext(entry)" :aria-label="text(controller.ariaLabel(entry.group, entry.file.path))" :aria-pressed="selected(entry)" @click="openDiff(entry)"><FileText :size="13" class="ch-file-icon" aria-hidden="true" /><span class="ch-file-label"><span class="ch-file-name">{{ basename(entry.file.path) }}</span><span class="ch-file-path">{{ directory(entry.file.path) }}</span></span></Button>
+                <Badge class="ch-file-status" :data-status="localFileStatus(entry)" :aria-label="text(m('fileStatus', { status: localFileStatus(entry), path: entry.file.path }))">{{ localFileStatus(entry) }}</Badge>
               </li>
             </ul>
           </section>

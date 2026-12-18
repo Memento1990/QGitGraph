@@ -1,8 +1,10 @@
 pub mod actions;
+mod authorization;
 pub mod parse;
 #[cfg(not(windows))]
 mod process;
 pub mod read;
+mod scheduler;
 #[cfg(windows)]
 mod windows_process;
 
@@ -11,8 +13,13 @@ use crate::{
     model::Repository,
     performance::{self, Span},
 };
+use authorization::{same_repository, NativeAuthorization};
 #[cfg(not(windows))]
 use process::ProcessTree;
+use scheduler::cancelled_error;
+pub use scheduler::RequestGuard;
+#[cfg(test)]
+use scheduler::CANCEL_TTL;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -22,12 +29,11 @@ use std::{
 };
 #[cfg(not(windows))]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{OwnedMutexGuard, Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 const MAX_OUTPUT: usize = 32 * 1024 * 1024;
 const MAX_INPUT: usize = 8 * 1024 * 1024;
-const CANCEL_TTL: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ExecutableIdentity {
@@ -61,29 +67,6 @@ struct CachedVersion {
 }
 
 #[derive(Clone)]
-struct NativeRepository {
-    repo: Repository,
-    epoch: u64,
-    identity: Option<crate::authority::RepositoryIdentity>,
-}
-
-#[derive(Clone)]
-struct RequestBinding {
-    repository: NativeRepository,
-    token: CancellationToken,
-    requires_trust: bool,
-}
-
-#[derive(Default)]
-struct NativeAuthorization {
-    required: bool,
-    sequence: u64,
-    repositories: HashMap<String, NativeRepository>,
-    bindings: HashMap<String, RequestBinding>,
-    trust_policy: Option<Arc<crate::trust::TrustService>>,
-}
-
-#[derive(Clone)]
 pub struct GitService {
     executable: Arc<Mutex<PathBuf>>,
     tasks: Arc<Mutex<HashMap<String, CancellationToken>>>,
@@ -105,20 +88,6 @@ pub struct ProcessOutput {
     pub stderr: Vec<u8>,
 }
 
-pub struct RequestGuard {
-    id: String,
-    tasks: Arc<Mutex<HashMap<String, CancellationToken>>>,
-    authorization: Arc<Mutex<NativeAuthorization>>,
-}
-impl Drop for RequestGuard {
-    fn drop(&mut self) {
-        // 注册与释放的锁顺序一致；旧 owner 不能留下可借用的授权绑定。
-        if let Ok(mut tasks) = self.tasks.lock() {
-            tasks.remove(&self.id);
-            self.authorization.lock().unwrap().bindings.remove(&self.id);
-        }
-    }
-}
 struct ProcessGuard {
     id: String,
     pid: u32,
@@ -157,243 +126,6 @@ impl GitService {
         let mut service = Self::new(path);
         service.isolated_home = Some(home);
         service
-    }
-
-    pub(super) fn nested_probe_service(&self, request_id: &str) -> Result<GitService> {
-        self.check_request(request_id)?;
-        let mut service = self.clone();
-        service.authorization = Arc::new(Mutex::new(NativeAuthorization::default()));
-        service.parent_authorization = Some(Arc::new((self.clone(), request_id.to_owned())));
-        Ok(service)
-    }
-
-    pub(super) fn nested_read_service(
-        &self,
-        repo: &Repository,
-        request_id: &str,
-    ) -> Result<GitService> {
-        let service = self.nested_probe_service(request_id)?;
-        service.require_native_authorization();
-        let identity = crate::authority::RepositoryIdentity::capture(repo)?.0;
-        service.publish_native_repository(repo, Some(identity));
-        service.bind_repository_request(repo, request_id, false)?;
-        Ok(service)
-    }
-
-    pub(crate) fn require_native_authorization(&self) {
-        self.authorization.lock().unwrap().required = true;
-    }
-
-    pub(crate) fn set_trust_policy(&self, policy: Arc<crate::trust::TrustService>) {
-        self.authorization.lock().unwrap().trust_policy = Some(policy);
-    }
-
-    pub(crate) fn publish_native_repository(
-        &self,
-        repo: &Repository,
-        identity: Option<crate::authority::RepositoryIdentity>,
-    ) -> u64 {
-        let mut authorization = self.authorization.lock().unwrap();
-        authorization.required = true;
-        if let Some(previous) = authorization.repositories.get(&repo.id) {
-            if same_repository(&previous.repo, repo)
-                && previous.repo.trusted == repo.trusted
-                && previous.identity == identity
-            {
-                return previous.epoch;
-            }
-        }
-        self.invalidate_clean_repository(&repo.id);
-        authorization.sequence += 1;
-        let epoch = authorization.sequence;
-        // 只取消该仓库旧 epoch 的请求，不取消共享 common-dir 的其他 worktree。
-        for binding in authorization.bindings.values() {
-            if binding.repository.repo.id == repo.id {
-                binding.token.cancel();
-            }
-        }
-        authorization.repositories.insert(
-            repo.id.clone(),
-            NativeRepository {
-                repo: repo.clone(),
-                epoch,
-                identity,
-            },
-        );
-        epoch
-    }
-
-    pub(crate) fn validate_native_repository_identity(&self, repo: &Repository) -> Result<()> {
-        let current = self
-            .authorization
-            .lock()
-            .unwrap()
-            .repositories
-            .get(&repo.id)
-            .cloned()
-            .ok_or_else(authorization_error)?;
-        if !same_repository(&current.repo, repo) {
-            return Err(authorization_error());
-        }
-        current
-            .identity
-            .ok_or_else(authorization_error)?
-            .validate(repo)?;
-        Ok(())
-    }
-
-    pub(crate) fn native_repositories(&self) -> Vec<Repository> {
-        self.authorization
-            .lock()
-            .unwrap()
-            .repositories
-            .values()
-            .map(|entry| entry.repo.clone())
-            .collect()
-    }
-
-    pub(crate) fn native_epoch(&self, repo_id: &str) -> u64 {
-        self.authorization
-            .lock()
-            .unwrap()
-            .repositories
-            .get(repo_id)
-            .map_or(0, |repo| repo.epoch)
-    }
-
-    pub(crate) fn bind_repository_request(
-        &self,
-        repo: &Repository,
-        request_id: &str,
-        requires_trust: bool,
-    ) -> Result<()> {
-        self.check_request(request_id)?;
-        let tasks = self.tasks.lock().unwrap();
-        let token = tasks
-            .get(request_id)
-            .ok_or_else(|| AppError::new("REQUEST", "The request has not been registered."))?;
-        if token.is_cancelled() {
-            return Err(cancelled_error());
-        }
-        let mut authorization = self.authorization.lock().unwrap();
-        if let Some(binding) = authorization.bindings.get_mut(request_id) {
-            if !same_repository(&binding.repository.repo, repo)
-                || binding.repository.repo.trusted != repo.trusted
-            {
-                return Err(authorization_error());
-            }
-            binding.requires_trust |= requires_trust;
-            return validate_binding(&authorization, request_id);
-        }
-        let Some(current) = authorization.repositories.get(&repo.id).cloned() else {
-            // 独立 Rust GitService 测试仍可显式传可信 fixture；正式 AppState
-            // 从创建起强制原生发布，renderer JSON 无法构造 authority。
-            if authorization.required && (requires_trust || repo.trusted || !repo.id.is_empty()) {
-                return Err(authorization_error());
-            }
-            if requires_trust && !repo.trusted {
-                return Err(untrusted_error());
-            }
-            return Ok(());
-        };
-        if !same_repository(&current.repo, repo) || current.repo.trusted != repo.trusted {
-            return Err(authorization_error());
-        }
-        if authorization.required && current.identity.is_none() {
-            return Err(authorization_error());
-        }
-        if requires_trust && !current.repo.trusted {
-            return Err(untrusted_error());
-        }
-        authorization.bindings.insert(
-            request_id.to_owned(),
-            RequestBinding {
-                repository: current,
-                token: token.clone(),
-                requires_trust,
-            },
-        );
-        Ok(())
-    }
-
-    pub(crate) fn check_repository_authorization(
-        &self,
-        repo: &Repository,
-        request_id: &str,
-        requires_trust: bool,
-    ) -> Result<()> {
-        self.bind_repository_request(repo, request_id, requires_trust)?;
-        self.check_request(request_id)
-    }
-
-    pub(crate) fn with_repository_authorization<T>(
-        &self,
-        repo: &Repository,
-        request_id: &str,
-        requires_trust: bool,
-        operation: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        self.check_repository_authorization(repo, request_id, requires_trust)?;
-        if let Some(parent) = &self.parent_authorization {
-            return parent.0.with_parent_authorization(&parent.1, || {
-                self.with_local_repository_authorization(repo, request_id, operation)
-            });
-        }
-        self.with_local_repository_authorization(repo, request_id, operation)
-    }
-
-    fn with_parent_authorization<T>(
-        &self,
-        request_id: &str,
-        operation: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        self.check_request(request_id)?;
-        let authorization = self.authorization.lock().unwrap();
-        validate_binding(&authorization, request_id)?;
-        operation()
-    }
-
-    fn with_local_repository_authorization<T>(
-        &self,
-        repo: &Repository,
-        request_id: &str,
-        operation: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        let binding = self
-            .authorization
-            .lock()
-            .unwrap()
-            .bindings
-            .get(request_id)
-            .cloned();
-        // 句柄保持到 spawn 完成（进程路径另持有到收集结束），epoch 锁封住
-        // 最后一次复核与启动之间的撤销窗口，已启动外部 console 不强杀。
-        let _pins = binding
-            .as_ref()
-            .and_then(|binding| binding.repository.identity.as_ref())
-            .map(|identity| identity.validate(repo))
-            .transpose()?;
-        let authorization = self.authorization.lock().unwrap();
-        validate_binding(&authorization, request_id)?;
-        operation()
-    }
-
-    fn repository_pins(
-        &self,
-        repo: &Repository,
-        request_id: &str,
-    ) -> Result<Option<crate::authority::RepositoryPins>> {
-        let binding = self
-            .authorization
-            .lock()
-            .unwrap()
-            .bindings
-            .get(request_id)
-            .cloned();
-        binding
-            .and_then(|binding| binding.repository.identity)
-            .map(|identity| identity.validate(repo))
-            .transpose()
     }
 
     pub fn git_path(&self) -> PathBuf {
@@ -497,150 +229,6 @@ impl GitService {
         }
         Ok(())
     }
-    pub fn begin_request(&self, request_id: &str) -> Result<RequestGuard> {
-        self.register_request(request_id, false)?
-            .1
-            .ok_or_else(|| AppError::new("REQUEST", "The request is already running."))
-    }
-    /// A public query may be invoked directly by Rust callers or inside an IPC
-    /// request. Keep one owner around an entire joined query, borrowing an
-    /// already registered token rather than letting its first child remove it.
-    pub(crate) fn request_scope(&self, request_id: &str) -> Result<Option<RequestGuard>> {
-        self.register_request(request_id, true)
-            .map(|(_, guard)| guard)
-    }
-    fn register_request(
-        &self,
-        request_id: &str,
-        allow_existing: bool,
-    ) -> Result<(CancellationToken, Option<RequestGuard>)> {
-        valid_request(request_id)?;
-        let mut tasks = self.tasks.lock().unwrap();
-        if let Some(token) = tasks.get(request_id) {
-            return if allow_existing && !token.is_cancelled() {
-                Ok((token.clone(), None))
-            } else if allow_existing {
-                Err(cancelled_error())
-            } else {
-                Err(AppError::new("REQUEST", "The request is already running."))
-            };
-        }
-        if tasks.len() >= 128 {
-            return Err(AppError::new("BUSY", "Too many pending requests."));
-        }
-        let mut cancelled = self.cancelled.lock().unwrap();
-        trim_cancelled(&mut cancelled);
-        if let Some(index) = cancelled.iter().position(|(id, _)| id == request_id) {
-            cancelled.remove(index);
-            return Err(cancelled_error());
-        }
-        let token = CancellationToken::new();
-        tasks.insert(request_id.to_owned(), token.clone());
-        Ok((
-            token,
-            Some(RequestGuard {
-                id: request_id.to_owned(),
-                tasks: self.tasks.clone(),
-                authorization: self.authorization.clone(),
-            }),
-        ))
-    }
-    pub fn cancel(&self, request_id: &str) {
-        if valid_request(request_id).is_err() {
-            return;
-        }
-        self.invalidate_clean_request(request_id);
-        let tasks = self.tasks.lock().unwrap();
-        if let Some(token) = tasks.get(request_id) {
-            token.cancel();
-            return;
-        }
-        let mut pending = self.cancelled.lock().unwrap();
-        trim_cancelled(&mut pending);
-        pending.retain(|(id, _)| id != request_id);
-        if pending.len() >= 256 {
-            pending.pop_front();
-        }
-        pending.push_back((request_id.to_owned(), Instant::now()));
-    }
-    /// Also observes a cancel that arrived before registration, without consuming
-    /// its tombstone. CPU-only loops can use check_request between batches.
-    pub fn request_cancelled(&self, request_id: &str) -> bool {
-        let tasks = self.tasks.lock().unwrap();
-        if let Some(token) = tasks.get(request_id) {
-            return token.is_cancelled();
-        }
-        let mut cancelled = self.cancelled.lock().unwrap();
-        trim_cancelled(&mut cancelled);
-        cancelled.iter().any(|(id, _)| id == request_id)
-    }
-    pub fn check_request(&self, request_id: &str) -> Result<()> {
-        valid_request(request_id)?;
-        if let Some(parent) = &self.parent_authorization {
-            parent.0.check_request(&parent.1)?;
-        }
-        if self.request_cancelled(request_id) {
-            return Err(cancelled_error());
-        }
-        let binding = {
-            let authorization = self.authorization.lock().unwrap();
-            validate_binding(&authorization, request_id)?;
-            authorization.bindings.get(request_id).cloned()
-        };
-        if let Some(binding) = binding {
-            if let Some(identity) = &binding.repository.identity {
-                identity.validate(&binding.repository.repo)?;
-            }
-        }
-        Ok(())
-    }
-    pub fn cancel_all(&self) {
-        self.invalidate_all_clean_previews();
-        for token in self.tasks.lock().unwrap().values() {
-            token.cancel();
-        }
-    }
-    pub async fn transaction_for(
-        &self,
-        repo_id: &str,
-        request_id: &str,
-    ) -> Result<OwnedMutexGuard<()>> {
-        let token = self
-            .tasks
-            .lock()
-            .unwrap()
-            .get(request_id)
-            .cloned()
-            .ok_or_else(|| AppError::new("REQUEST", "The request has not been registered."))?;
-        let mutex = self.transaction_mutex(repo_id);
-        let guard = tokio::select! { biased;
-            _ = token.cancelled() => return Err(cancelled_error()),
-            guard = mutex.lock_owned() => guard,
-        };
-        self.check_request(request_id)?;
-        Ok(guard)
-    }
-    fn transaction_mutex(&self, repo_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.transactions
-            .lock()
-            .unwrap()
-            .entry(repo_id.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    }
-    pub async fn transaction(&self, repo_id: &str) -> OwnedMutexGuard<()> {
-        self.transaction_mutex(repo_id).lock_owned().await
-    }
-    pub async fn repository_transaction(
-        &self,
-        repo: &Repository,
-        request_id: &str,
-    ) -> Result<OwnedMutexGuard<()>> {
-        self.bind_repository_request(repo, request_id, false)?;
-        let guard = self.transaction_for(&repo.common_dir, request_id).await?;
-        self.check_repository_authorization(repo, request_id, false)?;
-        Ok(guard)
-    }
     pub async fn run(
         &self,
         repo: &Repository,
@@ -722,17 +310,9 @@ impl GitService {
         }
         let (token, _guard) = self.register_request(request_id, true)?;
         self.bind_repository_request(repo, request_id, write)?;
-        let mut queue_span = Span::begin(request_id, "queue", verb);
-        let _permit = tokio::select! { biased;
-            _ = token.cancelled() => { queue_span.outcome("cancelled"); total_span.outcome("cancelled"); return Err(cancelled_error()); },
-            permit = self.slots.acquire() => permit.map_err(|_| AppError::new("CLOSED", "Application is closing."))?,
-        };
-        queue_span.complete();
-        drop(queue_span);
-        if token.is_cancelled() {
-            total_span.outcome("cancelled");
-            return Err(cancelled_error());
-        }
+        let _permit = self
+            .acquire_slot(&token, request_id, verb, &mut total_span)
+            .await?;
         self.check_repository_authorization(repo, request_id, write)?;
         let _repository_pins = self.repository_pins(repo, request_id)?;
         if args.iter().any(|a| a.contains('\0')) {
@@ -956,57 +536,6 @@ impl GitService {
     }
 }
 
-fn same_repository(left: &Repository, right: &Repository) -> bool {
-    left.id == right.id
-        && left.path == right.path
-        && left.git_dir == right.git_dir
-        && left.common_dir == right.common_dir
-        && left.bare == right.bare
-}
-
-fn authorization_error() -> AppError {
-    AppError::new("AUTHORIZATION_CHANGED", "Native repository authorization changed or the request belongs to a different repository. Reopen and review trust before retrying. Writes are not rolled back.")
-}
-
-fn untrusted_error() -> AppError {
-    AppError::new(
-        "UNTRUSTED",
-        "Trust this repository before running Git write operations, hooks or remote helpers.",
-    )
-}
-
-fn validate_binding(authorization: &NativeAuthorization, request_id: &str) -> Result<()> {
-    let Some(binding) = authorization.bindings.get(request_id) else {
-        return Ok(());
-    };
-    if binding.token.is_cancelled() {
-        return Err(cancelled_error());
-    }
-    let current = authorization
-        .repositories
-        .get(&binding.repository.repo.id)
-        .ok_or_else(authorization_error)?;
-    if current.epoch != binding.repository.epoch
-        || !same_repository(&current.repo, &binding.repository.repo)
-        || current.repo.trusted != binding.repository.repo.trusted
-    {
-        return Err(authorization_error());
-    }
-    if binding.requires_trust && !current.repo.trusted {
-        return Err(untrusted_error());
-    }
-    if current.repo.trusted
-        && authorization
-            .trust_policy
-            .as_ref()
-            .is_some_and(|policy| !policy.decision(&current.repo).0)
-    {
-        binding.token.cancel();
-        return Err(authorization_error());
-    }
-    Ok(())
-}
-
 pub(crate) fn supported_git(version: &str) -> bool {
     let Some(version) = version.strip_prefix("git version ") else {
         return false;
@@ -1114,24 +643,6 @@ async fn read_limited<R: AsyncRead + Unpin>(mut reader: R, tree: ProcessTree) ->
         buffer.extend_from_slice(&chunk[..read]);
     }
     Ok(buffer)
-}
-fn valid_request(id: &str) -> Result<()> {
-    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
-        Err(AppError::new("REQUEST", "Invalid request identifier."))
-    } else {
-        Ok(())
-    }
-}
-fn trim_cancelled(values: &mut VecDeque<(String, Instant)>) {
-    while values
-        .front()
-        .is_some_and(|(_, at)| at.elapsed() > CANCEL_TTL)
-    {
-        values.pop_front();
-    }
-}
-fn cancelled_error() -> AppError {
-    AppError::new("CANCELLED", "Operation cancelled. Writes are not rolled back; refresh and inspect the repository before continuing.")
 }
 
 pub fn find_git() -> PathBuf {

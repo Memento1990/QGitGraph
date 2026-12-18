@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { lstat, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertSameSnapshot, claimEmptyDirectory, createRun, inside, isolatedEnvironment, json, parseArgs, readJson, renameJsonFile, samePath, sha256 } from './run.mjs';
 import { percentile, sizeComparison } from './metrics.mjs';
-import { RUST_INTEGRATION_TARGETS, VUE_DESKTOP_FULL_REQUIRED, publicMetadata, readVersion, requiredReleaseKinds, safeRelative, summarizeReport, validateReleaseEvidenceIndex, validateReleaseReport, validateRustEvidence, verifyNotices } from './release.mjs';
+import { RUST_INTEGRATION_TARGETS, VUE_DESKTOP_FULL_REQUIRED, publicMetadata, readVersion, requiredReleaseKinds, safeRelative, summarizeReport, validateReleaseReport, validateRustEvidence, verifyNotices } from './release.mjs';
 import { SOURCE_ENTRIES } from './source-archive.mjs';
 import { monitorOwnedProcesses, OwnedProcesses, WebDriver } from './desktop.mjs';
 import { assertRustOutput, recordRustTests, rustTestArgs } from '../record-rust-tests.mjs';
 import { FULL_REQUIRED_SCENARIOS, coverageFor } from '../test-vue-desktop.mjs';
 import { parseStageArgs } from '../stage-release.mjs';
-import { createReleaseEvidenceIndex, parseEvidenceIndexArgs } from '../release-evidence-index.mjs';
+import { parseEvidenceIndexArgs } from '../release-evidence-index.mjs';
 
 async function temporary(work) {
   const directory = await mkdtemp(join(tmpdir(), 'qgitgraph-helper-'));
@@ -293,69 +293,19 @@ test('Vue release evidence strictly binds binary hash, actual build time and suc
     if (kind !== 'installer') assert.throws(() => validateReleaseReport({ ...report, repositoryIntegrity: undefined }, kind, context), /repository integrity/);
   }
 });
-test('desktop-kind selection is explicit and leaves default legacy parity requirements unchanged', () => {
-  assert.deepEqual(requiredReleaseKinds(), ['frontend', 'rust-unit', 'rust-integration', 'desktop', 'installer', 'resources']);
+test('release entry points default to Vue only and reject a legacy selector', () => {
+  assert.deepEqual(requiredReleaseKinds(), ['frontend', 'rust-unit', 'rust-integration', 'vue-desktop', 'installer', 'resources']);
   assert.deepEqual(requiredReleaseKinds('vue-desktop'), ['frontend', 'rust-unit', 'rust-integration', 'vue-desktop', 'installer', 'resources']);
-  assert.equal(parseStageArgs([])['desktop-kind'], 'desktop');
+  assert.equal(parseStageArgs([])['desktop-kind'], 'vue-desktop');
   assert.equal(parseStageArgs(['--desktop-kind', 'vue-desktop'])['desktop-kind'], 'vue-desktop');
-  assert.equal(parseEvidenceIndexArgs([])['desktop-kind'], 'desktop');
+  assert.equal(parseEvidenceIndexArgs([])['desktop-kind'], 'vue-desktop');
   assert.equal(parseEvidenceIndexArgs(['--desktop-kind', 'vue-desktop'])['desktop-kind'], 'vue-desktop');
-  for (const value of ['full', 'parity', 'unknown']) { assert.throws(() => parseStageArgs(['--desktop-kind', value])); assert.throws(() => parseEvidenceIndexArgs(['--desktop-kind', value])); }
+  for (const value of ['desktop', 'full', 'parity', 'unknown']) { assert.throws(() => parseStageArgs(['--desktop-kind', value])); assert.throws(() => parseEvidenceIndexArgs(['--desktop-kind', value])); }
   assert.throws(() => parseStageArgs(['--desktop-kind', 'vue-desktop', '--desktop-kind', 'desktop']));
-});
-async function evidenceFixture(directory, desktopKind = 'vue-desktop') {
-  const binary = join(directory, 'fixture.exe'), installer = join(directory, 'fixture-setup.exe');
-  await writeFile(binary, 'fixture binary'); await writeFile(installer, 'fixture installer');
-  const modified = new Date('2026-11-21T05:59:59.000Z'); await utimes(binary, modified, modified);
-  const unitLog = 'test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n';
-  await writeFile(join(directory, 'rust-unit.log'), unitLog); await writeFile(join(directory, 'rust-integration.log'), rustLog);
-  const reports = {
-    frontend: { success: true, testResults: [{ status: 'passed' }], numTotalTests: 1, numPassedTests: 1, numFailedTests: 0 },
-    'rust-unit': reportFixture('rust-unit', { counts: { passed: 53 }, command: { program: 'cargo', args: ['test', '--lib'], exitCode: 0 }, log: { path: 'rust-unit.log', sha256: sha256(unitLog) } }),
-    'rust-integration': { ...rustFixture(), log: { path: 'rust-integration.log', sha256: sha256(rustLog) } },
-    [desktopKind]: desktopKind === 'vue-desktop' ? vueReportFixture() : reportFixture('desktop', { suite: 'parity', binary: fixtureBinary, repositoryIntegrity: { status: 'passed' } }),
-    installer: reportFixture('installer', { binary: fixtureBinary, installer: fixtureInstaller }),
-    resources: reportFixture('resources', { binary: fixtureBinary, repositoryIntegrity: { status: 'passed' }, measurement: { idleSeconds: 60, sampleCount: 2, cpuWindowSeconds: 60 } }),
-  };
-  const paths = {};
-  for (const [kind, report] of Object.entries(reports)) { paths[kind] = `${kind}.json`; await writeFile(join(directory, paths[kind]), JSON.stringify(report)); }
-  return { reports, paths, binary, installer, context: { reportsRoot: directory, binary: fixtureBinary, installer: fixtureInstaller, binaryModifiedAt: (await lstat(binary)).mtimeMs, desktopKind } };
-}
-test('stage and index consumers share Vue schema, artifact binding and report hashes without rewriting input', () => temporary(async directory => {
-  const fixture = await evidenceFixture(directory); const options = { root: directory, binary: fixture.binary, installer: fixture.installer, reports: fixture.paths, desktopKind: 'vue-desktop' };
-  const before = await readFile(join(directory, 'vue-desktop.json'));
-  const index = await createReleaseEvidenceIndex(options);
-  assert.deepEqual(index.reports.map(entry => entry.kind), requiredReleaseKinds('vue-desktop'));
-  assert.deepEqual(await readFile(join(directory, 'vue-desktop.json')), before);
-  const summaries = await validateReleaseEvidenceIndex(index, fixture.context); assert.equal(summaries.find(summary => summary.kind === 'vue-desktop').suite, 'full');
-  await assert.rejects(validateReleaseEvidenceIndex(index, { ...fixture.context, desktopKind: 'desktop' }), /Unknown or duplicate evidence kind/);
-  await assert.rejects(validateReleaseEvidenceIndex({ ...index, reports: index.reports.filter(entry => entry.kind !== 'vue-desktop') }, fixture.context), /Required actual reports missing: vue-desktop/);
-  await assert.rejects(validateReleaseEvidenceIndex({ ...index, reports: [...index.reports, index.reports.find(entry => entry.kind === 'vue-desktop')] }, fixture.context), /Unknown or duplicate evidence kind/);
-  await assert.rejects(createReleaseEvidenceIndex(options), /EEXIST/);
-  await writeFile(join(directory, 'vue-desktop.json'), `${before.toString('utf8')} `);
-  await assert.rejects(validateReleaseEvidenceIndex(index, fixture.context), /Evidence report changed/);
-}));
-test('evidence-index generation refuses wrong hashes, stale binaries and incomplete Vue full reports before writing', () => temporary(async directory => {
-  const fixture = await evidenceFixture(directory); const output = join(directory, 'rejected.json');
-  const options = { root: directory, output, binary: fixture.binary, installer: fixture.installer, reports: fixture.paths, desktopKind: 'vue-desktop' };
-  const cases = [report => { report.binary.sha256 = '2'.repeat(64); }, report => { report.suite = 'smoke'; }, report => { report.results.pop(); }, report => { report.coverage.blocked = ['unimplemented']; }, report => { report.kind = 'desktop'; }];
-  for (const mutate of cases) {
-    const report = vueReportFixture(); mutate(report); await writeFile(join(directory, fixture.paths['vue-desktop']), JSON.stringify(report));
-    await assert.rejects(createReleaseEvidenceIndex(options));
-    await assert.rejects(lstat(output), /ENOENT/);
+  for (const flag of ['frontend', 'rust-unit', 'rust-integration', 'desktop-report', 'installer-report', 'resources']) {
+    assert.throws(() => parseEvidenceIndexArgs([`--${flag}`, 'other-run/report.json']), /Unsupported argument/);
   }
-  await writeFile(join(directory, fixture.paths['vue-desktop']), JSON.stringify(vueReportFixture()));
-  await utimes(fixture.binary, new Date('2026-11-21T06:03:00.000Z'), new Date('2026-11-21T06:03:00.000Z'));
-  await assert.rejects(createReleaseEvidenceIndex(options), /predates/);
-  await assert.rejects(createReleaseEvidenceIndex({ ...options, binary: undefined }), /actual --binary and --installer/);
-  await assert.rejects(createReleaseEvidenceIndex({ ...options, reports: {} }), /explicit report path/);
-}));
-test('evidence-index default still accepts only genuine legacy desktop parity', () => temporary(async directory => {
-  const fixture = await evidenceFixture(directory, 'desktop');
-  const index = await createReleaseEvidenceIndex({ root: directory, binary: fixture.binary, installer: fixture.installer, reports: fixture.paths });
-  assert(index.reports.some(entry => entry.kind === 'desktop')); assert(!index.reports.some(entry => entry.kind === 'vue-desktop'));
-  assert.equal((await validateReleaseEvidenceIndex(index, fixture.context)).find(summary => summary.kind === 'desktop').status, 'passed');
-}));
+});
 test('resource gate requires 60 seconds idle and a finite positive bounded CPU snapshot window', () => {
   const measurement = { idleSeconds: 65, sampleCount: 3, cpuWindowSeconds: 46.2 };
   assert.equal(summarizeReport(reportFixture('resources', { measurement }), 'resources').passed, 1);

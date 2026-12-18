@@ -21,6 +21,60 @@ fn invalid(message: &str) -> AppError {
     AppError::new("GIT_PARSE", message)
 }
 
+pub(crate) fn check_snapshot_index(expected: &str, latest: &str) -> Result<()> {
+    if expected != latest {
+        return Err(AppError::new(
+            "STALE_INDEX",
+            "The index changed while reading the repository snapshot. Refresh and review before retrying.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn assemble_snapshot(
+    repo: &Repository,
+    refs: Vec<GitRef>,
+    working: WorkingState,
+    stashes: Vec<Stash>,
+    remotes: Vec<Remote>,
+    index: Option<String>,
+) -> Result<RepositorySnapshot> {
+    let mut repository = repo.clone();
+    repository.head = working.head.clone();
+    repository.branch = working.branch.clone();
+    // Stable non-cryptographic change token, not a security/authentication hash.
+    // Sorting avoids making the token depend on Git's ref/status display order.
+    let mut sorted_refs = refs.clone();
+    sorted_refs.sort_by(|a, b| a.full_name.cmp(&b.full_name).then(a.oid.cmp(&b.oid)));
+    let mut sorted_working = working.clone();
+    sorted_working
+        .files
+        .sort_by(|a, b| a.path.cmp(&b.path).then(a.old_path.cmp(&b.old_path)));
+    let bytes = serde_json::to_vec(&(
+        &repository.head,
+        &repository.branch,
+        &sorted_refs,
+        &sorted_working,
+        &stashes,
+        &remotes,
+        &index,
+    ))
+    .map_err(|error| AppError::new("SERIALIZE", error.to_string()))?;
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Ok(RepositorySnapshot {
+        repository,
+        refs,
+        working,
+        stashes,
+        remotes,
+        fingerprint: format!("v1-{hash:016x}"),
+    })
+}
+
 impl GitService {
     /// Read-only snapshot digest of all index entries, conflict stages and flags.
     /// Neither ls-files nor hash-object (without -w) changes the index or object
@@ -101,48 +155,11 @@ impl GitService {
         if let Some(expected) = &index {
             let latest = self.snapshot_index_digest(repo, request_id).await?;
             self.check_repository_authorization(repo, request_id, false)?;
-            if expected != &latest {
-                return Err(AppError::new(
-                    "STALE_INDEX",
-                    "The index changed while reading the repository snapshot. Refresh and review before retrying.",
-                ));
-            }
+            check_snapshot_index(expected, &latest)?;
         }
-        let mut repository = repo.clone();
-        repository.head = working.head.clone();
-        repository.branch = working.branch.clone();
-        // Stable non-cryptographic change token, not a security/authentication hash.
-        // Sorting avoids making the token depend on Git's ref/status display order.
-        let mut sorted_refs = refs.clone();
-        sorted_refs.sort_by(|a, b| a.full_name.cmp(&b.full_name).then(a.oid.cmp(&b.oid)));
-        let mut sorted_working = working.clone();
-        sorted_working
-            .files
-            .sort_by(|a, b| a.path.cmp(&b.path).then(a.old_path.cmp(&b.old_path)));
-        let bytes = serde_json::to_vec(&(
-            &repository.head,
-            &repository.branch,
-            &sorted_refs,
-            &sorted_working,
-            &stashes,
-            &remotes,
-            &index,
-        ))
-        .map_err(|error| AppError::new("SERIALIZE", error.to_string()))?;
-        let mut hash = 0xcbf29ce484222325u64;
-        for byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
+        let snapshot = assemble_snapshot(repo, refs, working, stashes, remotes, index)?;
         self.check_repository_authorization(repo, request_id, false)?;
-        Ok(RepositorySnapshot {
-            repository,
-            refs,
-            working,
-            stashes,
-            remotes,
-            fingerprint: format!("v1-{hash:016x}"),
-        })
+        Ok(snapshot)
     }
 
     pub async fn tag_detail(

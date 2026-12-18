@@ -145,3 +145,18 @@ describe('Vue history controller', () => {
     expect(await controller.diff.navigateChange(-1)).toBe(true); expect(controller.state.selectedPath).toBe('a.ts'); controller.dispose();
   });
 });
+
+it('single-flights repeated selections and document requests, then retries errors locally without a fallback', async () => {
+  const source = host(), c = createHistoryController(source), metadata = deferred<CommitDetail>(), patch = deferred<DiffResult>();
+  c.setRepository(repo(), 1);
+  vi.mocked(source.commitDetail).mockRejectedValueOnce(new Error('metadata failed')).mockReturnValueOnce(metadata.promise);
+  await c.select(b); expect(c.state.status).toBe('error');
+  const first = c.select(b), again = c.select(b); expect(source.commitDetail).toHaveBeenCalledTimes(2);
+  metadata.resolve(detail()); await Promise.all([first, again]); expect(c.state.files).toEqual([file()]); expect(source.diffPatch).not.toHaveBeenCalled();
+  vi.mocked(source.diffPatch!).mockRejectedValueOnce(new Error('patch failed')).mockReturnValueOnce(patch.promise);
+  await c.openFile(file()); expect(c.diff.state.status).toBe('error'); expect(source.diff).not.toHaveBeenCalled();
+  const read = c.openFile(file()), duplicate = c.openFile(file());
+  expect(source.diffPatch).toHaveBeenCalledTimes(2); expect(c.state.documents).toHaveLength(1);
+  patch.resolve(diffResult()); await Promise.all([read, duplicate]); expect(c.diff.state.status).toBe('ready');
+  expect(source.commitDetail).toHaveBeenCalledTimes(2); expect(source.diff).not.toHaveBeenCalled(); c.dispose();
+});

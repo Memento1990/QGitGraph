@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Badge } from '@/components/ui/badge';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { ChangedFile } from '../shared/protocol';
 import { useLocale } from '../lib/vue-locale';
@@ -67,7 +68,7 @@ onBeforeUnmount(() => { observer?.disconnect(); cache.clear(); });
     <div class="ft-canvas" :style="{ height: `${rows.length * 27}px` }"><div class="ft-window" :style="{ transform: `translateY(${range.first * 27}px)` }">
       <div v-for="row in visible" :id="`file-tree-${encodeURIComponent(row.key)}`" :key="row.key" class="ft-row" :class="{ selected: row.file?.path === selected, focused: row.key === active }" role="treeitem" :aria-level="row.level + 1" :aria-selected="Boolean(row.file && row.file.path === selected)" :aria-expanded="row.file ? undefined : row.expanded" :style="{ paddingLeft: `${10 + row.level * 15}px` }" :title="row.file?.oldPath ? `${row.file.oldPath} → ${row.path}` : row.path" @click="activate(row)" @contextmenu.prevent="row.file && emit('context', { file: row.file, event: $event })">
         <svg v-if="!row.file" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" :class="{ expanded: row.expanded }"><path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.3" /></svg>
-        <span v-else class="ft-status" :class="row.file.status[0]">{{ row.file.status[0] }}</span>
+        <Badge v-else class="ft-status" :class="row.file.status[0]">{{ row.file.status[0] }}</Badge>
         <span class="ft-name">{{ row.name }}</span>
         <span v-if="row.file && reviewed?.has(row.file.path)" class="ft-reviewed" :aria-label="text('已审阅', 'Reviewed')">{{ text('已阅', 'Read') }}</span>
         <span v-if="row.file?.additions !== null && row.file?.additions !== undefined" class="ft-add">+{{ row.file.additions }}</span><span v-if="row.file?.deletions !== null && row.file?.deletions !== undefined" class="ft-del">−{{ row.file.deletions }}</span>
@@ -78,12 +79,12 @@ onBeforeUnmount(() => { observer?.disconnect(); cache.clear(); });
 </template>
 
 <style scoped>
-.ft-viewport { flex:1; min-height:0; overflow:auto; color:var(--text,#e6e8eb); font:12px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; scrollbar-gutter:stable; }
-.ft-viewport:focus-visible { outline:1px solid var(--brand,#b1d5be); outline-offset:-1px; }
+.ft-viewport { flex:1; min-height:0; overflow:auto; color:var(--text); font:12px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; scrollbar-gutter:stable; }
+.ft-viewport:focus-visible { outline:1px solid var(--brand); outline-offset:-1px; }
 .ft-canvas { position:relative; min-width:100%; width:max-content; } .ft-window { position:absolute; top:0; left:0; min-width:100%; }
 .ft-row { display:flex; align-items:center; box-sizing:border-box; gap:7px; height:27px; padding-right:12px; cursor:default; white-space:nowrap; user-select:none; border-left:2px solid transparent; }
 .ft-row:hover { background:color-mix(in srgb,var(--brand) 7%,var(--panel)); } .ft-row.selected { border-left-color:var(--brand); background:color-mix(in srgb,var(--brand) 11%,var(--panel)); } .ft-viewport:focus .ft-row.focused { outline:1px solid var(--brand); outline-offset:-1px; }
 .ft-name { flex:1; } svg { flex-shrink:0; color:var(--muted); } svg.expanded { transform:rotate(90deg); }
-.ft-status { width:14px; flex-shrink:0; color:var(--muted); text-align:center; font:11px Consolas,monospace; } .ft-status.A,.ft-add,.ft-reviewed { color:var(--brand); } .ft-status.D,.ft-del { color:var(--danger,#e8a09b); }
+.ft-status { width:14px; flex-shrink:0; color:var(--muted); text-align:center; font:11px Consolas,monospace; } .ft-status.A,.ft-add,.ft-reviewed { color:var(--brand); } .ft-status.D,.ft-del { color:var(--danger); }
 .ft-add,.ft-del,.ft-reviewed { font-size:10px; } .ft-empty { padding:20px 12px; color:var(--muted); text-align:center; }
 </style>

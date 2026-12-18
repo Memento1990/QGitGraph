@@ -2,20 +2,20 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { copyFile, lstat, mkdir, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { PROJECT, claimEmptyDirectory, errorInfo, fingerprint, inside, isMain, json, parseArgs, powershell, readJson, signInfo } from './lib/run.mjs';
-import { copyTree, inventory, publicMetadata, readVersion, requiredReleaseKinds, validateReleaseEvidenceIndex, verifyNotices } from './lib/release.mjs';
+import { assertReleaseSource, copyTree, inventory, publicMetadata, readVersion, requiredReleaseKinds, validateReleaseEvidenceIndex, verifyNotices } from './lib/release.mjs';
 import { archiveFileList } from './lib/source-archive.mjs';
 
 export function parseStageArgs(argv) {
   const options = parseArgs(argv, { values: ['source', 'output', 'binary', 'installer', 'reports', 'signature-policy', 'desktop-kind'], flags: ['help'] });
-  options['desktop-kind'] ??= 'desktop'; requiredReleaseKinds(options['desktop-kind']);
+  options['desktop-kind'] ??= 'vue-desktop'; requiredReleaseKinds(options['desktop-kind']);
   return options;
 }
 export async function stageRelease(argv = process.argv.slice(2)) {
 const options = parseStageArgs(argv);
 if (options.help) {
-  console.log('node scripts/stage-release.mjs --reports <evidence-index.json> [--source <project>] [--output <new-version-directory>] [--binary <exe>] [--installer <exe>] [--signature-policy report|require-valid] [--desktop-kind desktop|vue-desktop]\nEvidence index: {"schemaVersion":1,"reports":[{"kind":"desktop","path":"run/test-report.json","sha256":"..."}, ... frontend,rust-unit,rust-integration,installer,resources]}\nDefault desktop requires legacy parity; explicit vue-desktop requires full automated-test coverage with no missing/blocked/failed scenarios. Both require same-binary hash/time and repository integrity. Refuses version mismatch, stale notices, failed/blocked required evidence, wrong-binary reports and output reuse. Archives source whitelist and verifies both ZIP contents offline.');
+  console.log('node scripts/stage-release.mjs --reports <evidence-index.json> [--source <project>] [--output <new-version-directory>] [--binary <exe>] [--installer <exe>] [--signature-policy report|require-valid] [--desktop-kind vue-desktop]\nEvidence index: {"schemaVersion":2,"runId":"<sandbox-id>","receiptSha256":"..."}. Rechecks one full final sandbox run, its source inventory, binary and installer. No diagnostic or pre-upgrade evidence. Refuses version mismatch, stale notices, failed/blocked required evidence, wrong-binary reports and output reuse. Archives source whitelist and verifies both ZIP contents offline.');
   return;
 }
 assert(options.reports, '--reports must point at an actual test evidence index; no test counts are hardcoded.');
@@ -36,7 +36,7 @@ const reportsIndex = resolve(options.reports);
 const index = await readJson(reportsIndex);
 const binaryModifiedAt = (await lstat(binary)).mtimeMs;
 const artifactModified = Math.max(binaryModifiedAt, (await lstat(installer)).mtimeMs);
-const summaries = await validateReleaseEvidenceIndex(index, { reportsRoot: dirname(reportsIndex), binary: binaryInfo, installer: installerInfo, binaryModifiedAt, desktopKind: options['desktop-kind'] });
+const { summaries, files } = await validateReleaseEvidenceIndex(index, { binary: binaryInfo, installer: installerInfo, binaryModifiedAt, desktopKind: options['desktop-kind'], version: version.version });
 
 await claimEmptyDirectory(output);
 const packageName = `${version.productName}-${version.version}-windows-x64`;
@@ -55,6 +55,7 @@ try {
   await verifyNotices(packageDirectory);
   const sourceList = join(work, 'source-files.json');
   const sourceFiles = await archiveFileList(source, sourceList);
+  assertReleaseSource(files, sourceFiles);
   const sourceDirectory = join(work, sourceName);
   powershell(join(PROJECT, 'scripts/lib/copy-source.ps1'), ['-SourceDirectory', source, '-FileList', sourceList, '-OutputDirectory', sourceDirectory], { timeout: 180000 });
   const sourceZip = join(output, `${sourceName}.zip`);

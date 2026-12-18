@@ -1,34 +1,26 @@
 <!-- 来源：shadcn-vue，MIT；本地可编辑组件。 -->
 <script setup lang="ts">
-import type { HTMLAttributes } from "vue"
-import { useVModel } from "@vueuse/core"
-import { cn } from "@/lib/utils"
+import { ref } from 'vue';
 
-const props = defineProps<{
-  defaultValue?: string | number
-  modelValue?: string | number
-  class?: HTMLAttributes["class"]
-}>()
-
-const emits = defineEmits<{
-  (e: "update:modelValue", payload: string | number): void
-}>()
-
-const modelValue = useVModel(props, "modelValue", emits, {
-  passive: true,
-  defaultValue: props.defaultValue,
-})
+const props = defineProps<{ modelValue?: string | number; value?: string | number; defaultValue?: string | number }>();
+const emit = defineEmits<{ 'update:modelValue': [value: string | number] }>();
+const element = ref<HTMLInputElement>();
+const draft = ref(props.defaultValue);
+function update(event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (composing) return;
+  draft.value = input.value;
+  emit('update:modelValue', input.value);
+}
+let composing = false;
+function commit(event: Event) {
+  if (!composing) return;
+  composing = false; update(event);
+}
+defineExpose({ focus: (options?: FocusOptions) => element.value?.focus(options), select: () => element.value?.select() });
 </script>
 
 <template>
-  <input
-    v-model="modelValue"
-    data-slot="input"
-    :class="cn(
-      'file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 border-input h-9 w-full min-w-0 rounded-md border bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',
-      'focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3',
-      'aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive',
-      props.class,
-    )"
-  >
+  <input ref="element" data-slot="input" :value="modelValue ?? value ?? draft"
+    @input="update" @compositionstart="composing = true" @compositionend="commit" @change="commit" />
 </template>

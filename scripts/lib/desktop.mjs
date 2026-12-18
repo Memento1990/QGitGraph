@@ -169,8 +169,13 @@ export async function startDesktop(run, options, owned) {
   await run.save();
   await reservation.release();
   const log = createWriteStream(join(run.output, 'tauri-driver.log'), { flags: 'wx' });
+  const env = { ...run.env };
+  if (process.env.QG_LOCAL_WORK) {
+    env.WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = join(process.env.QG_LOCAL_WORK, 'runtime');
+    env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=0';
+  }
   const child = spawn(driverBinary, ['--port', String(reservation.ports.webdriver), '--native-host', '127.0.0.1', '--native-port', String(reservation.ports.native), '--native-driver', nativeDriver], {
-    env: run.env, cwd: run.output, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+    env, cwd: run.output, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.pipe(log, { end: false }); child.stderr.pipe(log, { end: false });
   let spawnError;

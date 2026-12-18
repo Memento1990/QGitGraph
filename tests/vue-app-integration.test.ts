@@ -24,10 +24,7 @@ import type { LocalChangesController } from '../src/controllers/local-changes';
 import type { ActionsController } from '../src/controllers/actions';
 import type { HistoryController } from '../src/controllers/history';
 
-// Fail at module evaluation if the formal root ever crosses into the old imperative UI/demo.
-vi.mock('../src/ui/app', () => { throw new Error('Formal Vue root imported legacy DOM App'); });
-vi.mock('../src/ui/dom', () => { throw new Error('Formal Vue root imported legacy DOM business adapter'); });
-vi.mock('../src/ui/diff-view', () => { throw new Error('Formal Vue root imported legacy diff renderer'); });
+// frontend-architecture.test.ts checks the entire source tree, including unreferenced files.
 
 // Automated, fixtures-only integration: real App/SFC setup, lifecycle, templates and controllers.
 // No DesktopHost, native/Git process, browser DOM business adapter, or private root state edits.
@@ -36,14 +33,14 @@ vi.mock('reka-ui', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   const { defineComponent, h, inject, provide } = await import('vue');
   const primitive = (tag: string) => defineComponent({ inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(tag, attrs, slots.default?.()) });
-  const portal = defineComponent({ setup: (_, { slots }) => () => slots.default?.() });
+  const portal = defineComponent({ inheritAttrs: false, props: ['forceMount'], setup: (_, { slots }) => () => slots.default?.() });
   const menuOpen = Symbol('fixture-reka-menu-open');
   return {
     ...actual,
-    DialogRoot: defineComponent({ props: { open: Boolean }, setup: (props, { slots }) => () => props.open ? slots.default?.() : null }),
+    DialogRoot: defineComponent({ inheritAttrs: false, props: { open: Boolean }, emits: ['update:open'], setup: (props, { slots }) => () => props.open ? slots.default?.() : null }),
     DialogPortal: portal, DialogContent: primitive('section'), DialogOverlay: primitive('aside'),
     DialogTitle: primitive('h2'), DialogDescription: primitive('p'), DialogClose: primitive('button'),
-    DropdownMenuRoot: defineComponent({ props: { open: Boolean }, setup: (props, { slots }) => { provide(menuOpen, () => props.open); return () => slots.default?.(); } }),
+    DropdownMenuRoot: defineComponent({ inheritAttrs: false, props: { open: Boolean }, emits: ['update:open'], setup: (props, { slots }) => { provide(menuOpen, () => props.open); return () => slots.default?.(); } }),
     DropdownMenuPortal: portal,
     DropdownMenuContent: defineComponent({ inheritAttrs: false, setup: (_, { attrs, slots }) => { const open = inject<() => boolean>(menuOpen)!; return () => open() ? h('div', attrs, slots.default?.()) : null; } }),
     DropdownMenuSub: portal, DropdownMenuSubContent: primitive('div'), DropdownMenuSubTrigger: primitive('button'),
@@ -120,7 +117,7 @@ class RenderNode {
   querySelector<T = RenderNode>(selector: string): T | null { return (this.querySelectorAll(selector)[0] ?? null) as T | null; }
   getRootNode() { return globalThis.document; }
   setSelectionRange(start: number, end: number, direction: string) { this.selectionStart = start; this.selectionEnd = end; this.selectionDirection = direction; }
-  focus() {} select() {}
+  focus() {} select() {} click() { fire(this, 'click'); }
 }
 function descendants(root: RenderNode): RenderNode[] { return [root, ...root.children.flatMap(descendants)]; }
 function insert(target: RenderNode, parent: RenderNode, anchor: RenderNode | null = null) {
@@ -208,7 +205,7 @@ function mount(fake = controlledFakeHost()) {
   const root = new RenderNode('root'), app = renderer.createApp(App, { host: fake.host });
   const warnings: string[] = [];
   app.config.warnHandler = message => warnings.push(message); app.provide(ssrContextKey, {}); app.mount(root);
-  const handle = { unmount: () => app.unmount() }; mounted.push(handle);
+  const handle = { unmount: () => { app.unmount(); expect.soft(warnings).toEqual([]); } }; mounted.push(handle);
   const component = (target: Component, choose: (node: VNode) => boolean = () => true): VNode => {
     const found = componentNodes(app._instance).find(vnode => vnode.type === target && choose(vnode));
     if (!found) throw new Error(`Missing mounted component ${(target as { __name?: string }).__name}`); return found;
@@ -253,6 +250,70 @@ beforeEach(() => {
 afterEach(async () => { for (const app of mounted.splice(0)) app.unmount(); await settle(); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); initI18n('en', []); });
 
 describe('real Vue App root integration (controlled Host fixtures, not native execution)', () => {
+  it('keeps tab keyboard focus, selection and the live history viewport together', async () => {
+    const f = mount(); await settle(); await open(f);
+    const list = find(f.root, '[role="tablist"]'), [graph, local] = list.querySelectorAll('[role="tab"]');
+    const viewport = find(f.root, '.hp-list'), focus = vi.spyOn(local, 'focus');
+    expect(graph.props['aria-selected']).toBe(true); expect(local.props.tabindex).toBe(-1);
+    fire(list, 'keydown', { target: graph, key: 'ArrowRight', isComposing: true }); expect(focus).not.toHaveBeenCalled();
+    fire(list, 'keydown', { target: graph, key: 'ArrowRight' }); await settle();
+    expect(focus).toHaveBeenCalledOnce(); expect(local.props['aria-selected']).toBe(true); expect(local.props.tabindex).toBe(0);
+    fire(list, 'keydown', { target: local, key: 'Home' }); await settle();
+    expect(graph.props['aria-selected']).toBe(true); expect(find(f.root, '.hp-list')).toBe(viewport);
+    expect(f.methods.history).toHaveBeenCalledOnce();
+  });
+  it('retains the search field, IME draft, keyed ref, viewport and raw paths during a locale change', async () => {
+    const f = mount(); await settle(); await open(f);
+    const search = find(f.root, '#history-search'), row = find(f.root, '.hp-row'), list = find(f.root, '.hp-list');
+    const label = find(f.root, '.hp-ref'), calls = f.methods.history.mock.calls.length;
+    list.scrollTop = 12; list.scrollLeft = 7; search.selectionStart = 1;
+    fire(search, 'compositionstart'); await input(search, '中文'); await vi.advanceTimersByTimeAsync(210);
+    expect(f.component(HistoryPanel).props!.query.search).toBe('');
+    fire(search, 'compositionend'); await vi.advanceTimersByTimeAsync(210); await settle();
+    expect(f.component(HistoryPanel).props!.query.search).toBe('中文');
+    await input(search, ''); await vi.advanceTimersByTimeAsync(210); await settle();
+    const restored = find(f.root, '.hp-row'), refLabel = find(f.root, '.hp-ref');
+    expect(row.props.id).toBe(restored.props.id); expect(label.props.title).toBe(refLabel.props.title);
+    const before = search.props.placeholder;
+    initI18n('zh-CN', []); await settle();
+    expect(find(f.root, '#history-search')).toBe(search); expect(search.props.placeholder).not.toBe(before);
+    expect(find(f.root, '.hp-row')).toBe(restored); expect(find(f.root, '.hp-ref')).toBe(refLabel);
+    expect(find(f.root, '.hp-list')).toBe(list); expect(shell(f).props['data-repo-path']).toBe(A);
+    expect(f.methods.history).toHaveBeenCalledTimes(calls); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+  it('keeps one localized footer, never reports unknown upstream counts as zero and does not replace a pending read on locale change', async () => {
+    const f = mount(); await settle(); const pending = deferred<RepositorySnapshot>();
+    f.methods.snapshot.mockReturnValueOnce(pending.promise); const opening = open(f); await settle();
+    const footer = find(f.root, '.statusbar'), live = find(f.root, '.notice-strip');
+    expect(footer.textContent).toContain('Working state unknown'); expect(live.props.role).toBe('status');
+    initI18n('zh-CN', []); await settle(); expect(find(f.root, '.notice-strip')).toBe(live);
+    expect(find(f.root, '.statusbar')).toBe(footer); expect(f.root.querySelectorAll('footer').filter(item => item === footer)).toHaveLength(1);
+    expect(f.methods.snapshot).toHaveBeenCalledOnce(); expect(f.methods.history).toHaveBeenCalledOnce();
+    const data = snapshot(); data.working.trackingKnown = false; pending.resolve(data); await opening;
+    expect(footer.textContent).not.toContain('↑0 ↓0'); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+  it('keeps a pending local selection and raw file identity through a locale change without another read', async () => {
+    const f = mount(); await settle(); await open(f); await f.emit(HistoryPanel, 'onOpenWorking'); await settle();
+    const file = find(row(f, 'unstaged', 'src/partial.ts'), '.ch-file-main');
+    const pending = deferred<DiffResult>(); f.methods.diff.mockReturnValueOnce(pending.promise); await click(file);
+    const title = file.props['aria-label']; initI18n('zh-CN', []); await settle();
+    expect(find(row(f, 'unstaged', 'src/partial.ts'), '.ch-file-main')).toBe(file);
+    expect(file.props['aria-label']).not.toBe(title); expect(file.props['aria-label']).toContain('src/partial.ts');
+    expect(local(f).state.selected?.path).toBe('src/partial.ts'); expect(f.methods.diff).toHaveBeenCalledOnce();
+    pending.resolve(patch); await settle(); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+  it('preserves text, numeric v-model and native select changes through the actual open form', async () => {
+    const f = mount(); await settle(); f.emit(RepositoryOpenDialog, 'onUpdate:open', true); await settle();
+    const form = find(f.root, '.open-form'), inputs = form.querySelectorAll('input');
+    const select = find(form, 'select'); expect(select.props['data-slot']).toBe('native-select');
+    select.value = 'repository'; fire(select, 'change'); await settle(); expect(form.querySelectorAll('input')).toHaveLength(1);
+    select.value = 'directory'; fire(select, 'change'); await settle();
+    const depth = find(form, '[type="number"]'); await input(depth, '3'); await input(inputs[0], ROOT);
+    expect(find(form, '[type="submit"]').props.disabled).toBe(false);
+    fire(form, 'submit'); await settle();
+    expect(f.methods.discoverRepositories).toHaveBeenCalledExactlyOnceWith(ROOT, 3, expect.any(String));
+    expect(f.methods.openRepository).not.toHaveBeenCalled(); expect(f.methods.trustRepository).not.toHaveBeenCalled();
+  });
   it('runs root setup/mounted/unmount, initializes exactly once and never invents a repository or starts network requests or writes', async () => {
     const f = mount(); await settle();
     expect(f.methods.loadState).toHaveBeenCalledOnce(); expect(f.methods.diagnostics).toHaveBeenCalledOnce();
@@ -339,7 +400,9 @@ describe('real Vue App root integration (controlled Host fixtures, not native ex
   it('handles real SizeHandle pointer events through document listeners with rounding, clamps and cleanup after release', async () => {
     const f = mount(controlledFakeHost(sidebarState())); await settle(); await vi.advanceTimersByTimeAsync(241); await settle();
     const separator = find(f.root, '.sidebar-separator');
+    const focus = vi.spyOn(separator, 'focus');
     fire(separator, 'pointerdown', { button: 0, pointerId: 17, clientX: 100 }); await settle();
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
     const registrations = documentEvents.addEventListener.mock.calls.filter(([name]) => ['pointermove', 'pointerup', 'pointercancel'].includes(name));
     expect(registrations.map(([name]) => name)).toEqual(['pointermove', 'pointerup', 'pointercancel']);
     documentPointer('pointermove', 18, 400); await settle(); expect(sidebarWidth(f)).toBe('384px');
@@ -553,7 +616,11 @@ describe('real Vue App root integration (controlled Host fixtures, not native ex
     f.methods.snapshot.mockReturnValueOnce(refreshing.promise); writing.resolve({ output: 'Literal fixture write result', operation: null }); await settle();
     expect(shell(f).props['data-action-busy']).toBe(true); expect(f.root.textContent).not.toContain('Literal fixture write result');
     expect(shell(f).props['data-task-state']).toBe('running'); expect(shell(f).props['data-task-sequence']).toBe(writingSequence);
-    refreshing.resolve(snapshot()); await submission; await settle();
+    const historyRefresh = deferred<Awaited<ReturnType<Host['history']>>>();
+    f.methods.history.mockReturnValueOnce(historyRefresh.promise);
+    refreshing.resolve(snapshot()); await settle();
+    expect(shell(f).props['data-action-busy']).toBe(true); expect(f.root.textContent).not.toContain('Literal fixture write result');
+    historyRefresh.resolve({ commits: [commit()], hasMore: false }); await submission; await settle();
     expect(shell(f).props['data-action-busy']).toBe(false); expect(f.root.textContent).toContain('Literal fixture write result');
     expect(shell(f).props['data-task-state']).toBe('idle'); expect(shell(f).props['data-task-sequence']).toBeGreaterThan(writingSequence);
     await f.emit(RepositorySidebar, 'onSelect', B); await settle(); expect(shell(f).props['data-repo-id']).toBe(repository(B).id);
@@ -852,7 +919,8 @@ describe('real Vue App root integration (controlled Host fixtures, not native ex
     const files = Array.from({ length: 60 }, (_, i) => changed(`item-${i.toString().padStart(2, '0')}.ts`));
     f.methods.history.mockResolvedValue({ commits, hasMore: false });
     f.methods.commitDetail.mockImplementation(async (_, id) => ({ ...detail(id), body: 'long body\n'.repeat(30), files }));
-    await open(f); await click(find(f.root, '.hp-row')); await click(withProp(f.root, 'aria-expanded', false));
+    await open(f); await click(find(f.root, '.hp-row')); await click(withProp(find(f.root, '.ci-message'), 'aria-expanded', false));
+    expect(withProp(find(f.root, '.ci-message'), 'aria-expanded', true).textContent).toContain('Collapse full message');
     await input(find(f.root, '#inspector-file-filter'), 'item-'); await click(withProp(f.root, 'title', 'item-12.ts'));
     await click(find(find(f.root, '.workbench-tabs'), 'button'));
     const scroll = (selector: string, top: number, left = 0) => { const node = find(f.root, selector); node.scrollTop = top; node.scrollLeft = left; fire(node, 'scroll'); };
@@ -883,10 +951,13 @@ describe('real Vue App root integration (controlled Host fixtures, not native ex
     const viewport = find(f.root, '.dp-viewport');
     expect(parseFloat(find(viewport, '.dp-canvas').style.height)).toBeGreaterThan(641 + viewport.clientHeight);
     viewport.scrollTop = 641; viewport.scrollLeft = 19; fire(viewport, 'scroll'); await settle();
+    expect(find(f.root, '.dp-side-head').style.minWidth).toBe(find(viewport, '.dp-canvas').style.minWidth);
+    expect(find(f.root, '.dp-side-clip').scrollLeft).toBe(19);
     await open(f, B); expect(f.root.querySelector('.dp-panel')).toBeNull();
     await open(f); expect(f.methods.diff).toHaveBeenCalledTimes(2);
     expect(f.methods.diff.mock.calls[1][0]).toMatchObject({ repoId: repository(A).id, target: oid('a'), path: 'src/partial.ts' });
     expect(find(f.root, '.dp-viewport')).toMatchObject({ scrollTop: 641, scrollLeft: 19 }); expect(find(f.root, '.dp-panel').props.class).toContain('is-split');
+    expect(find(f.root, '.dp-side-clip').scrollLeft).toBe(19);
     expect(f.component(CommitInspector).props!.controller.state.documents).toHaveLength(1);
   });
 
@@ -1040,4 +1111,300 @@ describe('real Vue App root integration (controlled Host fixtures, not native ex
     expect(f.component(HistoryPanel).props!.query.queryMode).toBe('search');
     expect(f.component(HistoryPanel).props!.commits).toHaveLength(2);
   });
+});
+
+describe('migrated presentation and navigation contracts', () => {
+  it('keeps invalid advanced filters and live validation across a locale change', async () => {
+    const f = mount(); await settle(); await open(f);
+    await click(f.root.querySelectorAll('button').find(item => item.textContent.includes('Scope and query'))!);
+    const form = find(f.root, '.query-form'); await click(find(find(form, '[data-slot="disclosure"]'), 'button'));
+    const [from, to] = form.querySelectorAll('[type="date"]'), search = find(form, '[type="search"]');
+    await input(search, 'Apply / 搜索'); await input(from, '2026-02-01'); await input(to, '2026-01-01');
+    fire(form, 'submit'); await settle(); search.setSelectionRange(1, 4, 'forward');
+    expect(find(form, '[role="alert"]').textContent).toBe('Start date must not be after the end date.');
+    initI18n('zh-CN', []); await settle();
+    expect(find(form, '[role="alert"]').textContent).toBe('起始日期不能晚于结束日期。');
+    expect(find(form, '[type="search"]')).toBe(search); expect(search).toMatchObject({ value: 'Apply / 搜索', selectionStart: 1, selectionEnd: 4 });
+    expect(from.value).toBe('2026-02-01'); expect(to.value).toBe('2026-01-01'); expect(f.methods.history).toHaveBeenCalledOnce();
+    expect(f.component(HistoryPanel).props!.query.search).toBe(''); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('windows large mixed local groups and moves keyboard focus without a preview', async () => {
+    const f = mount(); await settle(); const files = Array.from({ length: 500 }, (_, i) => changed('目录/' + i + '.ts'));
+    files[0] = changed('both', { staged: true, status: 'MM' }); files[499] = changed('last', { status: '??' });
+    f.observations.get(repository().id)!.working.files = files;
+    await open(f); await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
+    const list = find(f.root, '.ch-files'), first = find(row(f, 'staged', 'both'), '.ch-file-open');
+    expect(list.querySelectorAll('.ch-file-row').length).toBeLessThan(40);
+    const focus = vi.spyOn(RenderNode.prototype, 'focus');
+    try {
+      fire(list, 'keydown', { target: first, key: 'End', isComposing: true }); await settle(); expect(focus).not.toHaveBeenCalled();
+      fire(list, 'keydown', { target: first, key: 'End' }); await settle();
+      const last = find(row(f, 'untracked', 'last'), '.ch-file-open'); expect(Vue.toRaw(focus.mock.contexts.at(-1)) === last).toBe(true);
+      expect(list.scrollTop).toBeGreaterThan(10000); expect(list.querySelectorAll('.ch-file-row').length).toBeLessThan(40);
+      fire(list, 'keydown', { target: last, key: 'ArrowUp' }); await settle();
+      const previous = find(row(f, 'unstaged', '目录/498.ts'), '.ch-file-open'); expect(Vue.toRaw(focus.mock.contexts.at(-1)) === previous).toBe(true);
+      const label = previous.props['aria-label']; initI18n('zh-CN', []); await settle();
+      expect(find(row(f, 'unstaged', '目录/498.ts'), '.ch-file-open')).toBe(previous); expect(previous.props['aria-label']).not.toBe(label);
+      fire(list, 'keydown', { target: previous, key: 'Home' }); await settle();
+      expect(Vue.toRaw(focus.mock.contexts.at(-1)) === find(row(f, 'staged', 'both'), '.ch-file-open')).toBe(true);
+      list.scrollTop = 34 * 260; fire(list, 'scroll'); await settle();
+      expect(row(f, 'unstaged', '目录/260.ts').props['aria-setsize']).toBe(499); expect(list.querySelectorAll('.ch-file-row').length).toBeLessThan(40);
+      await click(list.querySelectorAll('.ch-group-toggle')[1]); expect(list.querySelectorAll('.ch-file-row').length).toBe(2);
+      expect(f.methods.diff).not.toHaveBeenCalled(); expect(f.methods.action).not.toHaveBeenCalled();
+      await open(f, B); expect(find(f.root, '.ch-files').scrollTop).toBe(0);
+    } finally { focus.mockRestore(); }
+  });
+
+  it('moves one local list between sidebar and workspace without losing file, scroll or preview', async () => {
+    const saved = defaultState(); saved.settings.localChangesPosition = 'inline';
+    const f = mount(controlledFakeHost(saved)); await settle(); await open(f);
+    await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
+    const list = find(f.root, '.ch-files'), file = find(row(f, 'staged', 'src/partial.ts'), '.ch-file-open');
+    expect(list.closest('.repository-sidebar')).not.toBeNull(); await click(file); list.scrollTop = 17; list.scrollLeft = 3; fire(list, 'scroll');
+    for (const label of ['Collapse repository navigation', 'Expand repository navigation']) {
+      await click(withProp(f.root, 'aria-label', label));
+      expect(f.root.querySelectorAll('.ch-files')).toHaveLength(1); expect(find(f.root, '.ch-files')).toBe(list);
+      expect(list.closest(label.startsWith('Collapse') ? '.local-column' : '.repository-sidebar')).not.toBeNull();
+      expect(list).toMatchObject({ scrollTop: 17, scrollLeft: 3 }); expect(file.props['aria-pressed']).toBe(true);
+      expect(find(f.root, '.dp-viewport').textContent).toContain('fixture after');
+    }
+    expect(f.methods.diff).toHaveBeenCalledOnce(); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+});
+
+describe('migrated historical reading and locale contracts', () => {
+  it('windows changed files, keeps keyboard focus mounted, and opens only on explicit Enter', async () => {
+    const f = mount(); await settle(); const data = detail();
+    data.files = Array.from({ length: 1500 }, (_, i) => changed('src/' + i + '.ts')); data.body = 'Literal Commit / 提交\n'.repeat(40);
+    f.methods.commitDetail.mockResolvedValueOnce(data); await open(f); await click(find(f.root, '.hp-row'));
+    const tree = find(f.root, '.ft-viewport'); tree.clientHeight = 300;
+    expect(tree.querySelectorAll('.ft-row').length).toBeLessThan(40); expect(f.methods.diff).not.toHaveBeenCalled();
+    fire(tree, 'keydown', { key: 'End' }); await settle();
+    const last = withProp(tree, 'id', tree.props['aria-activedescendant']); expect(last.props.title).toBe('src/1499.ts');
+    expect(tree.querySelectorAll('.ft-row').length).toBeLessThan(40); expect(f.methods.diff).not.toHaveBeenCalled();
+    await click(find(find(f.root, '.ci-message'), 'button')); const top = tree.scrollTop;
+    initI18n('zh-CN', []); await settle(); expect(find(f.root, '.ft-viewport')).toBe(tree);
+    expect(tree.props['aria-label']).toBe('变更文件'); expect(tree.scrollTop).toBe(top); expect(withProp(tree, 'id', tree.props['aria-activedescendant']) === last).toBe(true);
+    expect(find(f.root, '.ci-message').textContent).toContain('收起完整说明');
+    fire(tree, 'keydown', { key: 'Enter' }); await settle();
+    expect(f.methods.diff).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: 'src/1499.ts' }));
+    expect(find(f.root, '.dp-navigation').textContent).toContain('1500 / 1500'); expect(f.methods.commitDetail).toHaveBeenCalledOnce();
+  });
+
+  it('relabels mounted patch rows and navigation without rebuilding, fetching, or losing the source anchor', async () => {
+    const f = mount(); await settle(); await open(f); await click(find(f.root, '.hp-row'));
+    const lines = Array.from({ length: 400 }, (_, i) => '-line ' + i);
+    f.methods.diff.mockResolvedValueOnce({ ...patch, patch: '@@ -1,401 +1,1 @@\n-before\n+after\n' + lines.join('\n') + '\n' });
+    await click(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts'));
+    const viewport = find(f.root, '.dp-viewport'), toolbar = find(f.root, '.dp-toolbar'), mode = find(toolbar, 'select');
+    const controller = (f.component(CommitInspector).props!.controller as HistoryController).diff;
+    viewport.scrollTop = 1180; viewport.scrollLeft = 19; fire(viewport, 'scroll'); await settle();
+    const rows = controller.state.rows, anchor = controller.state.reading.anchor!, code = find(viewport, '.dp-code');
+    expect(anchor.old).toBeGreaterThan(1); expect(viewport.querySelectorAll('.dp-line').length).toBeLessThan(55);
+    expect(toolbar.textContent).toContain('Next change'); initI18n('zh-CN', []); await settle();
+    expect(toolbar.textContent).toContain('下一处'); expect(find(toolbar, 'select')).toBe(mode); expect(find(viewport, '.dp-code')).toBe(code);
+    expect(controller.state.rows).toBe(rows); expect(viewport).toMatchObject({ scrollTop: 1180, scrollLeft: 19 });
+    mode.value = 'split'; fire(mode, 'change'); await settle(); fire(viewport, 'scroll');
+    expect(controller.state.reading.anchor).toMatchObject({ old: anchor.old, next: anchor.next, offset: anchor.offset });
+    expect(viewport.scrollLeft).toBe(19); expect(f.methods.diff).toHaveBeenCalledOnce(); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+});
+
+describe('migrated active-task and language boundaries', () => {
+  it('uses the browser language fallback and updates document lang without persisting a repository override', async () => {
+    vi.stubGlobal('navigator', { languages: [], language: 'zh-CN' }); initI18n('system');
+    expect(document.documentElement.lang).toBe('zh-CN');
+    const saved = defaultState(); saved.repoSettings[repository().id] = { theme: 'light' };
+    const f = mount(controlledFakeHost(saved)); await settle(); await open(f);
+    const search = find(f.root, '#history-search'); await f.emit(SettingsDialog, 'onSave', { scope: 'global', patch: { language: 'en' } }); await settle();
+    expect(document.documentElement.lang).toBe('en'); expect(find(f.root, '#history-search')).toBe(search);
+    expect(f.persisted.at(-1)?.settings.language).toBe('en'); expect(f.persisted.at(-1)?.repoSettings).toEqual(saved.repoSettings);
+    expect(f.methods.snapshot).toHaveBeenCalledOnce(); expect(f.methods.history).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a pending scan, depth and literal path intact and cancels only the original request', async () => {
+    const f = mount(); await settle(); f.emit(RepositoryOpenDialog, 'onUpdate:open', true); await settle();
+    const scan = deferred<Awaited<ReturnType<Host['discoverRepositories']>>>(); f.methods.discoverRepositories.mockReturnValueOnce(scan.promise);
+    const form = find(f.root, '.open-form'), path = find(form, 'input'), depth = find(form, '[type="number"]');
+    await input(path, ROOT); await input(depth, '3'); fire(form, 'submit'); await settle();
+    const cancel = form.querySelectorAll('button').find(item => item.textContent === 'Cancel read')!;
+    initI18n('zh-CN', []); await settle(); expect(cancel.textContent).toBe('取消读取');
+    expect(find(form, 'input')).toBe(path); expect(path.value).toBe(ROOT); expect(Number(depth.value)).toBe(3);
+    expect(f.methods.discoverRepositories).toHaveBeenCalledExactlyOnceWith(ROOT, 3, expect.any(String));
+    await click(cancel); expect(f.methods.cancel).toHaveBeenCalledExactlyOnceWith(f.methods.discoverRepositories.mock.calls[0][2]);
+    scan.resolve({ root: ROOT, repositories: [{ path: A, components: ['alpha'], marker: 'git-directory' }], complete: true, limit: null, warnings: [], directories: 1, entries: 1 }); await settle();
+    expect(f.methods.openRepository).not.toHaveBeenCalled(); expect(f.methods.trustRepository).not.toHaveBeenCalled();
+  });
+
+  it('preserves a follow-up draft, explicit no-sign and bound cancellation while changing locale', async () => {
+    const f = mount(); await settle(); await open(f); const writing = deferred<Awaited<ReturnType<Host['action']>>>();
+    f.methods.action.mockReturnValueOnce(writing.promise); await f.emit(RepositorySidebar, 'onAction', { kind: 'commit', repoPath: A }); await settle();
+    const message = find(f.root, 'textarea'), signature = find(f.root, '[name="signaturePolicy"]');
+    await input(message, 'Apply / 保存 {raw}'); signature.value = 'no-sign'; fire(signature, 'change'); await settle();
+    message.setSelectionRange(2, 6, 'forward'); const controller = actions(f), binding = controller.state.binding;
+    initI18n('zh-CN', []); await settle(); expect(find(f.root, 'textarea')).toBe(message); expect(message.selectionStart).toBe(2);
+    expect(controller.state.values).toMatchObject({ message: 'Apply / 保存 {raw}', signaturePolicy: 'no-sign' }); expect(controller.state.binding).toBe(binding);
+    expect(f.methods.action).not.toHaveBeenCalled(); expect(f.methods.snapshot).toHaveBeenCalledOnce();
+    await controller.submit(); const pending = controller.confirm(); await settle();
+    expect(f.methods.action).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'commit', mode: 'follow-up', force: true, sign: false, message: 'Apply / 保存 {raw}' }));
+    const cancel = find(find(f.root, '.workflow-footer'), 'button'), label = cancel.textContent;
+    initI18n('en', []); await settle(); expect(find(find(f.root, '.workflow-footer'), 'button')).toBe(cancel); expect(cancel.textContent).not.toBe(label);
+    await click(cancel); expect(f.methods.cancel).toHaveBeenCalledWith(f.methods.action.mock.calls[0][0].requestId);
+    writing.resolve({ output: 'late', operation: null }); await pending; await settle(); expect(controller.state.result?.status).not.toBe('completed');
+    expect(f.methods.action).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the footer scoped to the active branch and routes only the live history cancellation', async () => {
+    const f = mount(); await settle(); const page = deferred<Awaited<ReturnType<Host['history']>>>();
+    f.methods.history.mockReturnValueOnce(page.promise); const opening = open(f); await settle();
+    const footer = find(f.root, '.statusbar'), notice = find(f.root, '.notice-strip');
+    expect(footer.textContent).toContain('alpha-main'); expect(footer.textContent).toContain('2 changes · 1 staged · 1 unstaged · 1 untracked');
+    expect(footer.textContent).toContain('origin/main · ↑0 ↓0'); expect(footer.textContent).toContain('0 loaded commits');
+    await click(find(notice, 'button')); expect(f.methods.cancel).toHaveBeenCalledExactlyOnceWith(f.methods.history.mock.calls[0][0].requestId);
+    page.resolve({ commits: [commit()], hasMore: false }); await opening; expect(footer.textContent).toContain('0 loaded commits');
+    await open(f, B); expect(footer.textContent).not.toContain('alpha-main'); expect(footer.textContent).toContain('beta-main');
+    expect(footer.textContent).toContain('1 loaded commits'); await click(find(footer, 'button')); expect(localColumn(f).style.display).not.toBe('none');
+    expect(f.methods.action).not.toHaveBeenCalled();
+  });
+});
+
+describe('migrated trust and raw metadata boundaries', () => {
+  it.each([false, true])('invalidates old trust confirmation and ignores late completion after A-B-A (failure: %s)', async failed => {
+    const f = mount(); await settle();
+    const pending = deferred<Awaited<ReturnType<NonNullable<Host['setRepositoryTrust']>>>>();
+    const trust = vi.fn<NonNullable<Host['setRepositoryTrust']>>().mockReturnValueOnce(pending.promise);
+    f.host.trustState = vi.fn(async () => ({ version: 1 as const, rules: [], repositories: [] })); f.host.setRepositoryTrust = trust;
+    await open(f); await click(find(f.root, '.statusbar').querySelectorAll('button').at(-1)!);
+    const button = (title: string) => find(f.root, '.native-dialog').querySelectorAll('button').find(item => item.textContent === title)!;
+    await click(button('Deny this repository')); const stale = button('Confirm rule');
+    await open(f, B); await open(f); fire(stale, 'click'); await settle(); expect(trust).not.toHaveBeenCalled();
+    await click(button('Deny this repository')); await click(button('Confirm rule'));
+    expect(trust).toHaveBeenCalledExactlyOnceWith(repository().id, 'deny'); await open(f, B); await open(f);
+    const reads = f.methods.snapshot.mock.calls.length;
+    if (failed) pending.reject(new Error('Obsolete fixture trust error'));
+    else pending.resolve({ version: 1, rules: [], repositories: [{ repoId: repository().id, path: A, trusted: false, source: 'repository-deny', rulePath: A, epoch: 1 }] });
+    await settle(); expect(f.methods.snapshot).toHaveBeenCalledTimes(reads); expect(shell(f).props['data-repo-path']).toBe(A);
+    expect(f.root.textContent).not.toContain('Obsolete fixture trust error'); expect(find(f.root, '.statusbar').textContent).toContain('Trusted');
+    expect(f.methods.action).not.toHaveBeenCalled(); expect(f.methods.trustRepository).not.toHaveBeenCalled();
+  });
+
+  it('relabels an open tag without rereading or translating user data and signature output', async () => {
+    const f = mount(); await settle(); const snap = f.observations.get(repository().id)!;
+    const tag = { ...snap.refs[0], kind: 'tag' as const, current: false, name: 'Tag / 保存', fullName: 'refs/tags/Tag / 保存' };
+    const message = 'Apply / 保存 {name}'; snap.refs.push(tag);
+    f.host.tagDetail = vi.fn<Host['tagDetail']>().mockResolvedValue({ name: tag.name, ref: tag.fullName, oid: oid('d'), targetOid: tag.oid,
+      targetType: 'commit', annotated: true, tagger: 'Author / 作者', email: 'test@example.test', timestamp: 2, message, signature: { signer: 'Signer 文', key: 'key', status: 'G' } });
+    f.host.verify = vi.fn<Host['verify']>().mockResolvedValue({ kind: 'tag', oid: oid('d'), status: 'valid', signer: 'Signer 文', key: 'key', output: 'Raw / 校验 {raw}' });
+    await open(f); await f.emit(HistoryPanel, 'onRefContext', { ref: tag, commit: commit(), event: {} }); await settle();
+    await click(f.root.querySelectorAll('button').find(item => item.textContent.includes('Metadata and signature'))!);
+    const dialog = find(f.root, '.native-dialog'), raw = find(dialog, 'pre'); expect(dialog.textContent).toContain('Annotated');
+    await click(dialog.querySelectorAll('button').find(item => item.textContent === 'Verify signature')!);
+    initI18n('zh-CN', []); await settle(); expect(find(dialog, 'pre')).toBe(raw); expect(raw.textContent).toBe(message);
+    for (const text of ['附注标签', '标签详情', tag.name, 'Signer 文', 'Raw / 校验 {raw}']) expect(dialog.textContent).toContain(text);
+    expect(f.host.tagDetail).toHaveBeenCalledExactlyOnceWith(repository().id, tag.fullName, expect.any(String));
+    expect(f.host.verify).toHaveBeenCalledOnce(); expect(f.methods.action).not.toHaveBeenCalled();
+  });
+
+  it('translates detail errors and lazy side controls in place without retrying or substituting text', async () => {
+    const f = mount(); await settle(); await open(f);
+    f.methods.commitDetail.mockRejectedValueOnce({ code: 'GIT_FAILED', message: 'fatal: 保存 {raw}', detail: 'literal / details' });
+    await click(find(f.root, '.hp-row')); const error = find(f.root, '.ci-state');
+    expect(error.textContent).toContain('Commit read failed'); initI18n('zh-CN', []); await settle();
+    expect(error.textContent).toContain('读取提交失败'); expect(error.textContent).toContain('fatal: 保存 {raw}'); expect(error.textContent).toContain('literal / details');
+    expect(f.methods.commitDetail).toHaveBeenCalledOnce(); await click(find(error, 'button'));
+    const read = deferred<DiffResult>(); f.host.fileContent = vi.fn<NonNullable<Host['fileContent']>>().mockReturnValueOnce(read.promise);
+    await click(withProp(find(f.root, '.ci-panel'), 'title', 'src/partial.ts'));
+    const mode = find(find(f.root, '.dp-toolbar'), 'select'); mode.value = 'old'; fire(mode, 'change'); await settle();
+    const viewport = find(f.root, '.dp-viewport'); expect(viewport.props['aria-busy']).toBe(true);
+    initI18n('en', []); await settle(); expect(viewport.textContent).toContain('Reading file content'); expect(f.host.fileContent).toHaveBeenCalledOnce();
+    read.resolve({ ...patch, binary: true, newContent: 'never show opposite file' }); await settle();
+    expect(viewport.textContent).toContain('Binary content'); expect(viewport.textContent).not.toContain('never show opposite file');
+    initI18n('zh-CN', []); await settle(); expect(viewport.textContent).toContain('二进制内容'); expect(f.host.fileContent).toHaveBeenCalledOnce();
+    expect(f.methods.commitDetail).toHaveBeenCalledTimes(2); expect(f.methods.diff).toHaveBeenCalledOnce();
+  });
+});
+
+it('keeps row and ref nodes across selection, inline layout, paging and locale changes without auto-reading a patch', async () => {
+  const f = mount(); await settle();
+  f.methods.history.mockResolvedValueOnce({ commits: [commit(), commit(oid('c'))], hasMore: true }).mockResolvedValueOnce({ commits: [commit(oid('e'))], hasMore: false });
+  await open(f); const ref = find(f.root, '.hp-ref'), row = find(f.root, '.hp-row');
+  await click(row); expect(find(f.root, '.hp-row') === row).toBe(true); expect(find(f.root, '.hp-ref') === ref).toBe(true);
+  await f.emit(HistoryPanel, 'onLoadMore'); await settle(); initI18n('zh-CN', []); await settle();
+  expect(f.component(HistoryPanel).props!.commits).toHaveLength(3); expect(find(f.root, '.hp-row') === row).toBe(true);
+  expect(find(f.root, '.hp-ref') === ref).toBe(true); expect(f.methods.history).toHaveBeenCalledTimes(2); expect(f.methods.diff).not.toHaveBeenCalled();
+});
+
+it('retains the active observation as stale on error, preserving literal diagnostics and withholding clean claims', async () => {
+  const f = mount(); await settle(); await open(f); const footer = find(f.root, '.statusbar');
+  f.methods.snapshot.mockRejectedValueOnce({ code: 'GIT_FAILED', message: 'fatal: Apply / 保存 {raw}', detail: 'native fixture' });
+  await click(find(f.root, '.refresh-button'));
+  expect(footer.textContent).toContain('State is stale'); expect(footer.textContent).toContain('2 changes');
+  const alert = find(f.root, '[role="alert"]'); initI18n('zh-CN', []); await settle();
+  expect(footer.textContent).toContain('状态已陈旧'); expect(alert.textContent).toContain('fatal: Apply / 保存 {raw}');
+  expect(f.methods.snapshot).toHaveBeenCalledTimes(2); expect(f.methods.openRepository).toHaveBeenCalledOnce();
+  expect(f.methods.trustRepository).not.toHaveBeenCalled(); expect(f.methods.action).not.toHaveBeenCalled();
+});
+
+it('renders real partial scan warnings, preserves user disclosure and never silently substitutes recents', async () => {
+  const saved = defaultState(); saved.recent = [{ path: B, name: 'Beta fixture' }]; const f = mount(controlledFakeHost(saved)); await settle();
+  const data = { root: ROOT, repositories: [], complete: false, limit: 'entries', entries: 1, directories: 1, warnings: [{ code: 'io', count: 2 }] };
+  f.methods.discoverRepositories.mockResolvedValueOnce(data); await f.emit(RepositoryOpenDialog, 'onRequest', { mode: 'directory', path: ROOT, depth: 2 }); await settle();
+  const status = find(f.root, '.scan-status'), toggle = find(status, 'button'); expect(status.textContent).toContain('Partial scan.');
+  expect(toggle.props['aria-expanded']).toBe(true); await click(toggle); initI18n('zh-CN', []); await settle();
+  expect(status.textContent).toContain('扫描未完成'); expect(toggle.props['aria-expanded']).toBe(false); expect(status.textContent).toContain('文件系统条目');
+  expect(f.root.querySelectorAll('.repository-row').length).toBe(0); expect(f.methods.openRepository).not.toHaveBeenCalled();
+  expect(f.methods.discoverRepositories).toHaveBeenCalledOnce();
+});
+
+it('cancels superseded local previews, ignores a late side and re-reads the same status on explicit refresh', async () => {
+  const f = mount(); await settle(); await open(f); await click(withProp(f.root, 'aria-label', 'Toggle local changes'));
+  const stale = deferred<DiffResult>(), side = deferred<DiffResult>();
+  f.methods.diff.mockReturnValueOnce(stale.promise); f.host.fileContent = vi.fn<NonNullable<Host['fileContent']>>().mockReturnValueOnce(side.promise);
+  await click(find(row(f, 'staged', 'src/partial.ts'), '.ch-file-open'));
+  const file = find(row(f, 'unstaged', 'src/partial.ts'), '.ch-file-open'); await click(file);
+  expect(f.methods.cancel).toHaveBeenCalledWith(f.methods.diff.mock.calls[0][0].requestId);
+  stale.resolve({ ...patch, patch: patch.patch.replace('fixture after', 'obsolete content') }); await settle();
+  expect(find(f.root, '.dp-viewport').textContent).toContain('fixture after'); expect(f.root.textContent).not.toContain('obsolete content');
+  const mode = find(find(f.root, '.dp-toolbar'), 'select'); mode.value = 'new'; fire(mode, 'change'); await settle();
+  expect(f.host.fileContent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ target: 'WORKTREE' }), 'new');
+  await click(find(row(f, 'untracked', 'new.txt'), '.ch-file-open')); side.resolve({ ...patch, newContent: 'obsolete side' }); await settle();
+  expect(f.root.textContent).not.toContain('obsolete side'); expect(f.methods.diff).toHaveBeenCalledTimes(3);
+  await click(withProp(f.root, 'aria-label', 'Refresh current repository'));
+  expect(f.methods.diff).toHaveBeenCalledTimes(4); expect(f.methods.diff.mock.calls.at(-1)![0]).toMatchObject({ path: 'new.txt', base: 'ROOT', target: 'WORKTREE' });
+  expect(f.methods.commitDetail).not.toHaveBeenCalled(); expect(f.methods.action).not.toHaveBeenCalled();
+});
+
+it('keeps repository row identity, scroll and action isolation when refreshing or localizing the active tree', async () => {
+  const f = mount(controlledFakeHost(sidebarState())); await settle(); await f.emit(RepositorySidebar, 'onSelect', A); await settle();
+  const tree = find(f.root, '.tree-scroll'), item = withProp(tree, 'data-repository-path', A), refresh = find(item, '.refresh-button');
+  const branch = find(item, '.branch-button'), label = branch.props['aria-label']; tree.scrollTop = 45;
+  expect(item.props['aria-current']).toBe('true'); expect(label).toContain('alpha-main');
+  await click(refresh); initI18n('zh-CN', []); await settle();
+  expect(withProp(tree, 'data-repository-path', A) === item).toBe(true); expect(find(item, '.branch-button') === branch).toBe(true);
+  expect(branch.props['aria-label']).not.toBe(label); expect(branch.props['aria-label']).toContain('alpha-main'); expect(tree.scrollTop).toBe(45);
+  expect(f.methods.snapshot).toHaveBeenCalledTimes(2); expect(f.methods.openRepository).toHaveBeenCalledOnce();
+  expect(localColumn(f).style.display).toBe('none'); expect(f.methods.action).not.toHaveBeenCalled();
+});
+
+it('first branch picker open uses the repository supplied in the same Vue update and never writes on dismissal', async () => {
+  const f = mount(controlledFakeHost(sidebarState())); await settle();
+  await f.emit(RepositorySidebar, 'onSelect', A); await settle();
+  const trigger = find(withProp(f.root, 'data-repository-path', A), '.branch-button');
+  await click(trigger); await settle();
+  const picker = find(f.root, '.branch-picker');
+  expect(find(picker, '.ref-option').textContent).toContain('alpha-main');
+  await click(find(picker, '.icon-button')); await settle();
+  expect(f.root.querySelector('.branch-picker')).toBeNull();
+  expect(f.methods.action).not.toHaveBeenCalled(); expect(f.methods.trustRepository).not.toHaveBeenCalled();
+});
+
+it('does not announce a cancelled scan on direct open, including after a scan error', async () => {
+  const f = mount(); await settle(); await open(f);
+  expect(f.root.querySelector('.scan-status')).toBeNull();
+  f.methods.discoverRepositories.mockRejectedValueOnce({ code: 'SCAN_FAILED', message: 'scan failure' });
+  await f.emit(RepositoryOpenDialog, 'onRequest', { mode: 'directory', path: ROOT, depth: 1 }); await settle();
+  expect(find(f.root, '.scan-status').textContent).toContain('scan failure');
+  await open(f, B); expect(f.root.querySelector('.scan-status')).toBeNull();
+  expect(f.methods.discoverRepositories).toHaveBeenCalledOnce();
 });

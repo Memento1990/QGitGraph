@@ -5,7 +5,7 @@ import {
   type ContentSide, type DiffContextContent, type DiffRows, type DiffViewLine,
 } from '../lib/diff';
 import { LruCache } from '../lib/format';
-import { Requests } from '../lib/state';
+import { Requests } from '../lib/requests';
 
 export type RepositoryGeneration = string | number;
 export type DiffMode = 'unified' | 'split' | 'old' | 'new';
@@ -240,8 +240,7 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
       if (!request.current() || !current(version, query.repoId, generation, identity)) return;
       const value = controllerError(error); sideState(side, { status: controllerErrorStatus(value), data: null, error: value }); report(value);
     } finally {
-      request.finish();
-      if (current(version, query.repoId, generation, identity)) { project(); if (state.mode === side) loaded(); }
+      if (request.finish() && current(version, query.repoId, generation, identity)) { project(); if (state.mode === side) loaded(); }
     }
   }
   async function loadContext(): Promise<void> { await Promise.all([ensureContent('old'), ensureContent('new')]); }
@@ -273,7 +272,9 @@ export function createDiffController(host: Host, hooks: DiffControllerHooks = {}
   }
   async function navigateChange(direction: -1 | 1, edge?: 'first' | 'last'): Promise<boolean> {
     if (!state.historical || state.status !== 'ready') return false;
+    const version = epoch;
     if (state.mode === 'old' || state.mode === 'new') await setMode(defaultMode === 'split' ? 'split' : 'unified');
+    if (disposed || version !== epoch) return false;
     const changes = state.rows.changes ?? [], currentIndex = changes.findIndex(change => change.id === state.reading.activeChange);
     const index = edge ? edge === 'first' ? 0 : changes.length - 1 : currentIndex < 0 ? direction > 0 ? 0 : changes.length - 1 : currentIndex + direction;
     if (index < 0 || index >= changes.length) return edge ? false : navigateFile(direction, direction < 0 ? 'last' : 'first');

@@ -3,6 +3,7 @@ import type {
   ActionKind, ActionResult, AppSettings, CommitDetail, GitAction, Host, Repository,
   RepositorySnapshot, SignaturePolicy,
 } from '../shared/protocol';
+import { Requests } from '../lib/requests';
 import { actionLabel, m } from '../i18n/actions';
 import { errorText } from '../lib/format';
 import { defineMessages, localized, LocalizedError, resolveText, type Localizable } from '../lib/i18n';
@@ -213,7 +214,7 @@ export function actionPreflight(kind: ActionKind, deps: ActionControllerDeps): L
   if (['fetch', 'fetch-into', 'pull', 'push', 'tag-push', 'checkout-remote', 'remote-branch-delete', 'remote-edit', 'remote-remove', 'prune', 'set-upstream'].includes(kind) && !remotes.length) return m('noRemotes');
   return null;
 }
-function splitRemoteBranch(value: string, snapshot: RepositorySnapshot): { remote: string; branch: string } | null {
+export function splitRemoteBranch(value: string, snapshot: Pick<RepositorySnapshot, 'remotes'>): { remote: string; branch: string } | null {
   const name = value.replace(/^refs\/remotes\//, '');
   const remote = [...snapshot.remotes].sort((a, b) => b.name.length - a.name.length).find(entry => name.startsWith(`${entry.name}/`));
   return remote ? { remote: remote.name, branch: name.slice(remote.name.length + 1) } : null;
@@ -231,7 +232,8 @@ export function createActionsController(deps: ActionControllerDeps) {
     inspecting: false, inspectedTarget: '', detail: null, confirmation: null, cleanPreview: null,
     result: null, externalCommand: null,
   });
-  let capture: ActionSnapshotCapture | null = null, inspectionSequence = 0, cancelled = false, disposed = false;
+  const inspections = new Requests(id => deps.host.cancel(id));
+  let capture: ActionSnapshotCapture | null = null, cancelled = false, disposed = false;
   let prepared: GitAction | null = null;
   let cleanToken: { token: string; output: string; signature: string; action: GitAction } | null = null;
   function report(error: unknown, binding = state.binding): void {
@@ -305,18 +307,18 @@ export function createActionsController(deps: ActionControllerDeps) {
   }
   async function inspectTarget(): Promise<void> {
     if (!capture || !state.kind || !DYNAMIC.has(state.kind)) return;
-    const saved = capture, sequence = ++inspectionSequence, target = String(state.values.target ?? '').trim();
+    const saved = capture, request = inspections.begin('target'), target = String(state.values.target ?? '').trim();
     state.inspecting = true; state.detail = null; state.inspectedTarget = ''; state.error = null;
     state.fields = state.fields.map(field => field.name === 'mode' ? { ...field, disabled: true, options: [{ value: '', label: m('inspecting') }] } : field);
     try {
-      const detail = await deps.host.commitDetail(saved.binding.repoId, target, controllerRequestId('inspect'));
-      if (disposed || sequence !== inspectionSequence || !state.open || !actionSnapshotCurrent(deps, saved)) return;
+      const detail = await deps.host.commitDetail(saved.binding.repoId, target, request.id);
+      if (disposed || !request.current() || !state.open || !actionSnapshotCurrent(deps, saved)) return;
       state.detail = detail; state.inspectedTarget = target;
       state.fields = state.fields.map(field => field.name === 'mode' ? { ...field, disabled: false, options: mainlineOptions(detail) } : field);
       if (state.kind === 'drop' && detail.commit.parents.length !== 1) showExternalDrop(detail, m('unsupportedDrop'));
     } catch (error) {
-      if (!disposed && sequence === inspectionSequence && actionSnapshotCurrent(deps, saved)) state.error = m('cannotInspect', { detail: errorText(error) });
-    } finally { if (sequence === inspectionSequence) state.inspecting = false; }
+      if (!disposed && request.current() && actionSnapshotCurrent(deps, saved)) state.error = m('cannotInspect', { detail: errorText(error) });
+    } finally { if (request.finish()) state.inspecting = false; }
   }
   function showExternalDrop(detail: CommitDetail, reason: Localizable): void {
     state.phase = 'external'; state.notice = reason;
@@ -326,7 +328,7 @@ export function createActionsController(deps: ActionControllerDeps) {
     if (disposed || state.busy || state.open && !['result', 'closed'].includes(state.phase)) return false;
     const failure = preflight(kind); if (failure) { report(localizedFailure(failure), captureActionBinding(deps)); return false; }
     capture = captureActionSnapshot(deps); if (!capture) return false;
-    cancelled = false; inspectionSequence++; prepared = null; cleanToken = null;
+    cancelled = false; inspections.cancelAll(); prepared = null; cleanToken = null;
     Object.assign(state, { open: true, kind, binding: capture.binding, phase: 'form', error: null, notice: null, result: null,
       confirmation: null, cleanPreview: null, externalCommand: null, detail: null, inspectedTarget: '', inspecting: false });
     state.fields = buildFields(kind, initial, capture.snapshot);
@@ -517,13 +519,15 @@ export function createActionsController(deps: ActionControllerDeps) {
   }
   function close(): boolean {
     if (state.busy) return false;
-    inspectionSequence++; state.open = false; state.phase = 'closed'; state.inspecting = false;
+    inspections.cancelAll(); state.open = false; state.phase = 'closed'; state.inspecting = false;
     cleanToken = null; prepared = null; capture = null; return true;
   }
   async function cancel(): Promise<void> {
     if (!state.busy || !state.requestId) { close(); return; }
+    if (cancelled) return;
+    const id = state.requestId;
     cancelled = true; cleanToken = null;
-    try { await deps.host.cancel(state.requestId); } catch (error) { report(error); }
+    try { await deps.host.cancel(id); } catch (error) { if (state.requestId === id) report(error); }
   }
   async function openTerminal(): Promise<void> {
     if (state.busy || !capture) return;
@@ -540,7 +544,7 @@ export function createActionsController(deps: ActionControllerDeps) {
     return { kind, label: ACTION_LABELS[kind], group: ACTION_GROUPS.find(group => group.kinds.includes(kind))!.id, danger: DANGEROUS.has(kind), disabled: Boolean(reason || state.busy), reason,
       open: async () => binding && actionBindingCurrent(deps, binding) ? open(kind, preset) : false };
   }
-  function dispose(): void { disposed = true; inspectionSequence++; cleanToken = null; prepared = null; state.open = false; if (state.requestId) { cancelled = true; void deps.host.cancel(state.requestId).catch(() => undefined); } }
+  function dispose(): void { disposed = true; inspections.cancelAll(); cleanToken = null; prepared = null; state.open = false; if (state.requestId) { cancelled = true; void deps.host.cancel(state.requestId).catch(() => undefined); } }
   return {
     state: state as Readonly<ActionsState>, open, show: open, bind, setValue, submit, confirm, back, close, cancel, openTerminal, dispose,
     get available(): AvailableAction[] { return (Object.keys(ACTION_LABELS) as ActionKind[]).filter(kind => !deps.getSettings().hiddenActions.includes(kind)).map(kind => bind(kind)); },

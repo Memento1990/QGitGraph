@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { assertFixtureDirectory } from './lib/sandbox.mjs';
+import { assertFixtureDirectory, failureMarker } from './lib/sandbox.mjs';
 import { mkdir, readFile, realpath, rename, lstat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { PROJECT, assertSameSnapshot, createRun, errorInfo, fingerprint, git, gitExecutable, inside, isMain, json, parseArgs, powershell, readJson, required, samePath, until } from './lib/run.mjs';
 import { archiveDesktop, BlockedError, monitorOwnedProcesses, OwnedProcesses, startDesktop } from './lib/desktop.mjs';
 import { repositorySnapshot } from './lib/fixtures.mjs';
+import { createUxEvidence, guestExecutable, measurementRect, measurementViewport, restoreViewport } from './lib/ux-evidence.mjs';
 
 export const RUN_BUDGET_MS = 600_000;
 export const ROOT_KINDS = Object.freeze(['directory-root', 'submodules-root', 'tags-root', 'stashes-root']);
@@ -34,6 +35,9 @@ export const SCOPE = 'Actual Vue desktop only. No repository argument. Only new 
 export const SELECTORS = Object.freeze({
   open: '.native-titlebar .breadcrumb', openForm: '[role="dialog"] .open-form', openMode: '.open-form select', openPath: '.open-form .path-input input', openDepth: '.open-form input[type="number"]', openSubmit: '.open-form button[type="submit"]',
   trust: '.repository-commandbar .trust-chip', settings: '.native-titlebar button[aria-label="Open global settings"]', refresh: '.repository-commandbar button[aria-label="Refresh current repository"]',
+  // A has direct buttons; B groups the same two controls in a tablist.
+  historyTab: '.workbench-tabs > button:first-child, .workbench-tabs [role="tablist"] > [role="tab"]:first-child',
+  localTab: '.workbench-tabs > button:nth-child(2), .workbench-tabs [role="tablist"] > [role="tab"]:nth-child(2)',
   history: '.hp-list', inspector: '.ci-panel', parent: '.ci-parent-select select', fileView: '.ci-view select', diff: '.dp-panel', mode: '.dp-toolbar label:first-child select',
   local: '[data-testid="local-changes-panel"]', separator: '.sidebar-separator',
   settingsDialog: '[data-settings-dialog]', settingsSave: '[data-settings-dialog] [data-action="save-settings"]', settingsClose: '[data-settings-dialog] [data-action="close-settings"]',
@@ -69,10 +73,11 @@ return {locale:document.documentElement.lang,theme:document.documentElement.data
  titlebar:{box:box(document.querySelector('.native-titlebar')),buttons:[...document.querySelectorAll('.native-window-buttons button')].map(control)}};`;
 
 export function parseOptions(argv) {
-  const options = parseArgs(argv, { values: ['binary', 'driver', 'output', 'git', 'tauri-driver', 'suite', 'only'], flags: ['help', 'expand-local-list'] });
+  const options = parseArgs(argv, { values: ['binary', 'driver', 'output', 'git', 'tauri-driver', 'suite', 'only'], flags: ['help', 'expand-local-list', 'ux'] });
   if (options.help) return options;
   required(options, ['binary', 'driver', 'output']);
-  options.suite ??= 'smoke';
+  options.suite ??= options.ux ? 'full' : 'smoke';
+  if (options.ux) assert(options.suite === 'full' && !options.only && !options['expand-local-list'], '--ux requires the unfiltered, unassisted full suite.');
   assert(SUITES.includes(options.suite), '--suite must be smoke, actions or full.');
   if (options.only) {
     assert.equal(options.suite, 'full', '--only diagnostics retain the full suite contract; missing scenarios are not passed.');
@@ -126,12 +131,25 @@ export function resultStatus(results) {
   if (results.some(result => result.status === 'failed')) return 'failed';
   return results.some(result => result.status === 'blocked') ? 'blocked' : 'passed';
 }
+// 只观察真实按钮，走 WebDriver 元素点击；不注入事件、不修改应用状态。
+export async function cancelVisiblePatch(wd, path) {
+  const view = await wd.script(`const panel = [...document.querySelectorAll('.dp-panel')].find(e => e.getClientRects().length);
+    if (!panel) return null;
+    const cancel = [...panel.querySelectorAll('.dp-state button')].find(e => e.getClientRects().length && e.textContent.trim() === 'Cancel' && !e.disabled);
+    return {path:panel.querySelector('.dp-identity strong')?.textContent.trim(), busy:panel.querySelector('.dp-viewport')?.getAttribute('aria-busy'), button:cancel ?? null};`);
+  if (!view || view.path !== path || view.busy !== 'true' || !view.button) return false;
+  const button = view.button['element-6066-11e4-a52e-4f735466cecf'];
+  if (!button) return false;
+  try { await wd.clickElement(button); }
+  catch (error) { if (/stale element|no such element/.test(error.message)) return false; throw error; }
+  return true;
+}
 export async function selectOption(wd, selector, value) {
   await wd.click(selector);
   await wd.click(`${selector} > option[value=${css(value)}]`);
 }
 
-export async function createVueFixtures(run, check = () => {}, { full = false } = {}) {
+export async function createVueFixtures(run, check = () => {}, { full = false, extended = false } = {}) {
   assertFixtureDirectory(run.output);
   const workspace = join(run.output, 'fixtures'); await mkdir(workspace);
   await json(join(workspace, '.fixture-owner.json'), { runId: run.manifest.runId, source: 'automated-test' });
@@ -147,12 +165,18 @@ export async function createVueFixtures(run, check = () => {}, { full = false } 
   await init(moduleSource); await write(moduleSource, 'module.txt', 'Real local module.\n'); commit(moduleSource, 'Module initial');
   await init(alpha); setup(alpha, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--', moduleSource, 'module']); configure(join(alpha, 'module'));
   const readPath = 'read.txt', overlap = 'overlap 中文.txt', keep = 'keep.txt', untracked = 'delete me 中文.txt';
-  const oldText = 'FIRST PARENT real Git text\nLine two context\n', newText = 'MERGED real Git text\nLine two context\n';
+  const body = extended ? Array.from({ length: 100 }, (_, i) => `Line ${i} — long comparison context 中文`).join(String.fromCharCode(10)) : '';
+  const oldText = 'FIRST PARENT real Git text\nLine two context\n' + body, newText = 'MERGED real Git text\nLine two context\n' + body;
   await write(alpha, readPath, 'BASE real Git text\nLine two context\n'); await write(alpha, overlap, 'HEAD original bytes\n'); await write(alpha, keep, 'HEAD keep bytes\n'); await write(alpha, 'binary.bin', Buffer.from([0, 1, 2, 3])); commit(alpha, 'Base real history');
+  if (extended) for (let i = 0; i < 56; i++) { await write(alpha, 'pages.txt', `Revision ${i}`); commit(alpha, `Pagination ${i} · 中文 history sample with a long subject for graph row alignment`); }
   setup(alpha, ['checkout', '-b', 'feature-parent']); await write(alpha, 'side.txt', 'Second parent independent file\n'); const parent2 = commit(alpha, 'Feature second parent');
   setup(alpha, ['checkout', 'main']); await write(alpha, readPath, oldText); const parent1 = commit(alpha, 'Main first parent');
-  setup(alpha, ['merge', '--no-ff', '--no-commit', 'feature-parent']); await write(alpha, readPath, newText); await write(alpha, 'binary.bin', Buffer.from([0, 4, 5, 6])); const review = commit(alpha, 'Merge actual two-parent review');
-  setup(alpha, ['tag', 'vue-fixture-tag']); await write(alpha, 'stash.txt', 'Real stash content\n'); setup(alpha, ['add', '--', 'stash.txt']); setup(alpha, ['stash', 'push', '-m', 'Owned native Vue stash']);
+  setup(alpha, ['merge', '--no-ff', '--no-commit', 'feature-parent']);
+  if (extended && full) for (const file of ['zz-cancel.txt', 'zz-retry.txt', 'zz-retry2.txt']) {
+    await write(alpha, file, Array.from({ length: 65000 }, (_, i) => file + ' ' + i + ' uncached cancellation read for the owned fixture').join(String.fromCharCode(10)));
+  }
+  await write(alpha, readPath, newText); await write(alpha, 'binary.bin', Buffer.from([0, 4, 5, 6])); const review = commit(alpha, 'Merge actual two-parent review');
+  setup(alpha, ['tag', '-a', 'vue-fixture-tag', '-m', 'Fixture annotated tag', '-m', 'Tag detail and review metadata.'], { env: { GIT_COMMITTER_DATE: '2026-01-04T10:00:00Z' } }); await write(alpha, 'stash.txt', 'Real stash content\n'); setup(alpha, ['add', '--', 'stash.txt']); setup(alpha, ['stash', 'push', '-m', 'Owned native Vue stash']);
   await write(alpha, overlap, 'INDEX independently staged bytes\n'); setup(alpha, ['add', '--', overlap]); await write(alpha, overlap, 'WORKTREE independently unstaged bytes\n'); await write(alpha, keep, 'WORKTREE keep bytes\n'); await write(alpha, untracked, 'Only owned deletion target\n');
   const stashOid = text(alpha, ['rev-parse', 'refs/stash']);
   await init(bravo); await write(bravo, 'clean.txt', 'Independent clean repository\n'); const bravoHead = commit(bravo, 'Bravo initial');
@@ -171,6 +195,7 @@ export async function createVueFixtures(run, check = () => {}, { full = false } 
   for (const [name, path] of Object.entries(repositories)) {
     const snapshot = await repositorySnapshot(run, path);
     for (const identity of [snapshot.identity.path, snapshot.identity.gitDir, await realpath(resolve(path, readOwned(run, path, ['rev-parse', '--git-common-dir']).toString('utf8').trim()))]) assert(inside(workspace, identity), 'Fixture Git identity escaped this new run.');
+    if (extended) snapshot.configSha256 = (await fingerprint(join(snapshot.identity.gitDir, 'config'))).sha256;
     snapshots[name] = snapshot;
   }
   const fixture = { schemaVersion: 1, source: 'automated-test', runId: run.manifest.runId, workspace, root: await realpath(root), repositories, review, parent1, parent2, bravoHead, readPath, oldText, newText, overlap, keep, untracked, stashOid, readFault, snapshots };
@@ -211,14 +236,52 @@ ConvertTo-Json -InputObject @($items) -Depth 10 -Compress
 
 export async function main(argv = process.argv.slice(2)) {
   const options = parseOptions(argv);
-  if (options.help) { console.log('node scripts/test-vue-desktop.mjs --binary <supplied-vue.exe> --driver <verified-msedgedriver.exe> --output <new-artifacts-run> [--suite smoke|actions|full] [--git <exe>] [--tauri-driver <exe>] [--only faults|window|reopen]\nReal native Windows WebDriver, fresh fixtures/profile only; no real repository argument. smoke: boot/open/trust/history/Diff/local/navigation/settings/language/theme/sidebar/window/reopen. actions adds graph navigation, stash and repository reading restoration. full adds binary, error and cancellation negatives. Exit 0 passed, 1 failed, 2 blocked; automated-test evidence is never manual acceptance. No download/install/build.'); return; }
+  if (options.help) { console.log('node scripts/test-vue-desktop.mjs --binary <supplied-vue.exe> --driver <verified-msedgedriver.exe> --output <new-artifacts-run> [--suite smoke|actions|full] [--ux] [--git <exe>] [--tauri-driver <exe>] [--only faults|window|reopen]\nReal native Windows WebDriver, fresh fixtures/profile only; no real repository argument. smoke: boot/open/trust/history/Diff/local/navigation/settings/language/theme/sidebar/window/reopen. actions adds graph navigation, stash and repository reading restoration. full adds binary, error and cancellation negatives. Exit 0 passed, 1 failed, 2 blocked; automated-test evidence is never manual acceptance. No download/install/build.'); return; }
+  if (!options.ux) return runSuite(options);
+  let binary;
+  options['tauri-driver'] ??= join(process.env.QG_LOCAL_WORK, 'tools/tauri-driver.exe'); options.git ??= join(process.env.QG_LOCAL_WORK, 'git/cmd/git.exe');
+  try {
+    assertFixtureDirectory(PROJECT); assertFixtureDirectory(options.output);
+    binary = await guestExecutable(options.binary, { application: true });
+    for (const key of ['driver', 'tauri-driver', 'git']) options[key] = (await guestExecutable(options[key], { git: key === 'git' })).path;
+  } catch { throw new BlockedError('UX requires the isolated Windows Sandbox and verified local Release tools.'); }
+  const run = await createRun(resolve(options.output), 'vue-desktop');
+  const evidence = await createUxEvidence(run.output, binary);
+  const reports = [];
+  for (const theme of ['dark', 'light']) {
+    const current = await runSuite({ ...options, output: join(run.output, theme) }, { theme, evidence, binary });
+    reports.push(current);
+    if (current.status !== 'passed') break;
+  }
+  const status = resultStatus(reports), first = reports[0];
+  const results = first.results.filter(r => FULL_REQUIRED_SCENARIOS.includes(r.label)).map(({ label, source, startedAt }) => {
+    const steps = reports.map(r => r.results.find(step => step.label === label)).filter(Boolean);
+    return { label, source, startedAt, finishedAt: steps.at(-1).finishedAt, status: steps.length === 2 || steps[0].status !== 'passed' ? resultStatus(steps) : 'blocked' };
+  });
+  if (status === 'passed') { assert.equal(reports.length, 2); await evidence.finish(); }
+  const report = { schemaVersion: 1, kind: 'vue-desktop', runId: process.env.QG_SANDBOX_RUN_ID, startedAt: run.manifest.startedAt, finishedAt: new Date().toISOString(), source: 'automated-test', status,
+    suite: 'full', scenarioFilter: null, assisted: false, binary: { sha256: binary.sha256, bytes: binary.bytes }, results, coverage: coverageFor('full', results),
+    integrity: { status: reports.every(r => r.integrity?.status === 'passed') ? 'passed' : 'failed', repositories: reports.flatMap(r => r.integrity?.repositories?.map(name => `${r.vue.theme}/${name}`) ?? []) },
+    cleanup: { remaining: reports.flatMap(r => r.cleanup?.remaining ?? []), errors: reports.flatMap(r => r.cleanup?.errors ?? []) }, cleanupErrors: reports.flatMap(r => r.cleanupErrors),
+    themes: reports.map(r => ({ theme: r.vue.theme, status: r.status, problem: r.results.find(s => s.status !== 'passed')?.label })), limitations: [...first.vue.limitations, 'Visual inspection and manual acceptance remain outstanding.'] };
+  await json(join(run.output, 'report.json'), report);
+  run.manifest.status = status; await run.save();
+  return report;
+}
+
+async function runSuite(options, ux) {
   const run = await createRun(resolve(options.output), 'vue-desktop'), owned = new OwnedProcesses(run), controller = new AbortController();
+  if (ux) {
+    const file = join(run.profileDirectory, 'state.json'), state = await readJson(file);
+    Object.assign(state.settings, { theme: ux.theme, gitPath: resolve(options.git), initialLoad: 40, autoLoad: false });
+    await json(file, state);
+  }
   const deadline = Date.now() + RUN_BUDGET_MS, mutations = [], transitions = [], cleanupErrors = [];
   let wd, monitor, fixture, accepted, failure, lastSequence;
   const timer = setTimeout(() => controller.abort(new BlockedError('Vue desktop ten-minute work budget expired; remaining scenarios are not passed.')), RUN_BUDGET_MS); timer.unref();
   const interrupt = () => controller.abort(new Error('Interrupted; partial evidence is retained.'));
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
-  run.manifest.vue = { suite: options.suite, ...(options.only ? { scenarioFilter: options.only } : {}), source: 'automated-test', scope: SCOPE, workBudgetMs: RUN_BUDGET_MS, mutations, transitions, limitations: ['Integration evidence only unless caller independently identifies this binary as final.', 'No manual acceptance assessment is made.', 'No external URL/network remote/native file picker/editor/terminal is exercised.'] };
+  run.manifest.vue = { suite: options.suite, theme: ux?.theme, ...(options.only ? { scenarioFilter: options.only } : {}), source: 'automated-test', scope: SCOPE, workBudgetMs: RUN_BUDGET_MS, mutations, transitions, limitations: ['Integration evidence only unless caller independently identifies this binary as final.', 'No manual acceptance assessment is made.', 'No external URL/network remote/native file picker/editor/terminal is exercised.'] };
   function check() { controller.signal.throwIfAborted(); monitor?.check(); }
   async function observe({ allowErrors = false } = {}) {
     check(); const view = await wd.script(READ_VUE_DOM); lastSequence = assertRootContract(view, run.profileDirectory, lastSequence);
@@ -228,6 +291,13 @@ export async function main(argv = process.argv.slice(2)) {
     return view;
   }
   const wait = (label, predicate, timeout = 25_000, observationOptions) => until(label, async () => { const view = await observe(observationOptions); return predicate(view) ? view : false; }, { timeout: Math.max(1, Math.min(timeout, deadline - Date.now())), interval: 100, signal: controller.signal });
+  async function capture(n, allowErrors = false) {
+    if (!ux) return;
+    const view = await wait('settled evidence viewport', v => measurementViewport(v.viewport) && v.theme === ux.theme, 10000, { allowErrors });
+    assertWideLayout(view);
+    assert(!view.shell.path || run.vueRepositories.some(path => samePath(path, view.shell.path)));
+    await ux.evidence.capture(wd, n, ux.theme, view);
+  }
   async function archive(name, options) { const view = await observe(options); await json(join(run.output, `evidence/${name}-observed.json`), view); const evidence = await archiveDesktop(run, wd, name); assert.deepEqual(evidence.errors, [], 'Actual evidence must be complete.'); return view; }
   async function step(label, work, { allowBlocked = false, continueOnFailure = false } = {}) {
     if (options.only) {
@@ -240,6 +310,7 @@ export async function main(argv = process.argv.slice(2)) {
     const result = { label, source: 'automated-test', status: 'running', startedAt: new Date().toISOString() }; run.manifest.results.push(result); await run.save();
     try { check(); result.observed = await work(); check(); result.status = 'passed'; console.log(`PASS ${label}`); return result.observed; }
     catch (error) {
+      if (ux) console.log('QG_DIAG=' + failureMarker(error));
       result.status = error instanceof BlockedError ? 'blocked' : 'failed'; result.error = errorInfo(error); console.error(`${result.status.toUpperCase()} ${label}: ${error.message}`);
       if (wd?.sessionId) {
         try { const view = await wd.script(READ_VUE_DOM); await json(join(run.output, `evidence/failure-${label}-observed.json`), view); await archiveDesktop(run, wd, `failure-${label}`); }
@@ -271,13 +342,13 @@ export async function main(argv = process.argv.slice(2)) {
     await wd.clickText('[role="dialog"] footer button', 'Confirm rule'); await wait('actual native trust granted and refreshed', view => view.trust.trusted && view.shell.task === 'idle');
     await wd.click('[role="dialog"] .trust-header button[aria-label="Close"]'); await wait('trust dialog closed', view => !view.dialogs.length); return archive(`trust-${mutations.length}`);
   }
-  async function historyTab() { await wd.clickText('.workbench-tabs > button', 'Commit history'); return wait('history is visible', view => view.history.visible); }
-  async function localTab() { await wd.click('.workbench-tabs > button:nth-child(2)'); return wait('actual local panel visible', view => view.local.visible && view.shell.task === 'idle'); }
+  async function historyTab() { await wd.click(SELECTORS.historyTab); return wait('history is visible', view => view.history.visible); }
+  async function localTab() { await wd.click(SELECTORS.localTab); return wait('actual local panel visible', view => view.local.visible && view.shell.task === 'idle'); }
   async function selectCommit(oid) {
     await historyTab(); const current = await observe();
     if (current.inspector.visible && current.inspector.busy === 'false' && current.inspector.oids.includes(oid)) return current;
     if (current.inspector.visible) { await wd.click('.ci-panel button[aria-label="Close commit inspector"]'); await wait('previous inspector closed', view => !view.inspector.visible); }
-    await wd.click(commitRow(oid)); return wait('actual selected commit detail', view => view.inspector.visible && view.inspector.busy === 'false' && view.inspector.oids.includes(oid));
+    await wd.click(commitRow(oid) + (ux ? ' .hp-graph' : '')); return wait('actual selected commit detail', view => view.inspector.visible && view.inspector.busy === 'false' && view.inspector.oids.includes(oid));
   }
   async function openFile(path) { await selectOption(wd, SELECTORS.fileView, 'list'); await wd.click(fileRow(path)); return wait('real historical diff loaded', view => view.diff.visible && view.diff.path === path && view.diff.busy === 'false' && (view.diff.code.length > 0 || !!view.diff.state)); }
   async function mode(value, expected) { await selectOption(wd, SELECTORS.mode, value); return wait('actual diff mode/content', view => view.diff.mode === value && view.diff.busy === 'false' && (!expected || view.diff.code.join('\n').includes(expected))); }
@@ -303,20 +374,30 @@ export async function main(argv = process.argv.slice(2)) {
     run.manifest.binary = await fingerprint(options.binary); await run.save();
     if (process.platform !== 'win32') throw new BlockedError('Actual Windows native desktop is required; no emulated pass.');
     run.gitBinary = gitExecutable(options.git); run.manifest.git.executable = run.gitBinary;
-    fixture = await createVueFixtures(run, check, { full: options.suite === 'full' }); accepted = structuredClone(fixture.snapshots); await writeFile(join(run.output, 'native-window-probe.ps1'), NATIVE_WINDOW_PROBE, { flag: 'wx' });
+    fixture = await createVueFixtures(run, check, { full: options.suite === 'full', extended: !!ux }); accepted = structuredClone(fixture.snapshots); await writeFile(join(run.output, 'native-window-probe.ps1'), NATIVE_WINDOW_PROBE, { flag: 'wx' });
     await step('actual-native-startup-and-profile-gate', async () => {
-      wd = await startDesktop(run, options, owned); monitor = monitorOwnedProcesses(owned);
+      try { wd = await startDesktop(run, options, owned); } catch (error) { if (!ux) throw error; throw new BlockedError(`UX driver startup unavailable: ${error.message}`); }
+      if (ux) assert.equal(run.manifest.binary.sha256, ux.binary.sha256);
+      monitor = monitorOwnedProcesses(owned);
       const originalCall = wd.call.bind(wd); wd.call = (method, path, body, timeout = 20_000) => { check(); return originalCall(method, path, body, Math.max(1, Math.min(timeout, 45_000, deadline - Date.now()))); };
       return { sessionId: wd.sessionId, nativeProfile: run.manifest.profileVerified, binarySha256: run.manifest.binary.sha256 };
     });
-    await step('vue-native-boot-isolated-profile', async () => { const view = await observe(); assert.equal(view.shell.path, ''); assert.equal(view.shell.task, 'idle'); assert.equal(view.locale, 'en'); assert(view.titlebar.box && view.titlebar.buttons.length === 3); assert.equal(await wd.script('return !!document.querySelector(".usage-recorder") || [...document.querySelectorAll("body *")].some(e=>/^(?:Usage log|使用日志)$/.test(e.textContent.trim()));'), false, 'Retired recorder and usage-log entry nodes must not exist, even hidden.'); const saved = await readJson(join(run.profileDirectory, 'state.json')); assert.deepEqual(saved.trusted, []); assert.equal(saved.lastRepo, null); await wd.call('POST', `${wd.prefix}/window/rect`, { width: 1455, height: 950 }); const resized = await wait('actual native wide layout settles', view => view.viewport.width >= 1200 && !!view.sidebar && !!view.main); assertWideLayout(resized); return archive('01-boot'); });
-    await step('repository-open-dialog-real-path-and-read-only', async () => { const view = await open(fixture.repositories.alpha); assert.equal(view.shell.head, fixture.review); assert.equal(view.trust.trusted, false); assertFourRoots(view, fixture.repositories.alpha); await localTab(); assert.equal((await observe()).local.hasWriter, false); return archive('02-open-read-only'); });
+    await step('vue-native-boot-isolated-profile', async () => { const view = await observe(); assert.equal(view.shell.path, ''); assert.equal(view.shell.task, 'idle'); assert.equal(view.locale, 'en'); assert(view.titlebar.box && view.titlebar.buttons.length === 3); assert.equal(await wd.script('return !!document.querySelector(".usage-recorder") || [...document.querySelectorAll("body *")].some(e=>/^(?:Usage log|使用日志)$/.test(e.textContent.trim()));'), false, 'Retired recorder and usage-log entry nodes must not exist, even hidden.'); const saved = await readJson(join(run.profileDirectory, 'state.json')); assert.deepEqual(saved.trusted, []); assert.equal(saved.lastRepo, null); await wd.call('POST', `${wd.prefix}/window/rect`, { width: 1455, height: 950 }); const resized = await wait('actual native wide layout settles', view => measurementViewport(view.viewport) && !!view.sidebar && !!view.main); assertWideLayout(resized); await capture(1); return archive('01-boot'); });
+    await step('repository-open-dialog-real-path-and-read-only', async () => { const view = await open(fixture.repositories.alpha); assert.equal(view.shell.head, fixture.review); assert.equal(view.trust.trusted, false); assertFourRoots(view, fixture.repositories.alpha);
+      assert.equal(await wd.script('return !!document.querySelector(".scan-status");'), false, 'Direct open must not report a cancelled or incomplete directory scan.');
+      await localTab(); assert.equal((await observe()).local.hasWriter, false); return archive('02-open-read-only'); });
     await step('trust-dialog-explicit-repository-confirmation', () => trust(fixture.repositories.alpha));
     await step('history-commit-parent-diff-old-new-unified-split', async () => {
       await selectCommit(fixture.review); let view = await observe(); assert.deepEqual(view.inspector.parents, [fixture.parent1, fixture.parent2]);
       await selectOption(wd, SELECTORS.parent, fixture.parent2); await wait('second parent selected', view => view.inspector.parent === fixture.parent2 && view.inspector.busy === 'false');
       await selectOption(wd, SELECTORS.parent, fixture.parent1); await wait('first parent selected', view => view.inspector.parent === fixture.parent1 && view.inspector.busy === 'false');
-      await openFile(fixture.readPath); await mode('old', fixture.oldText.split('\n')[0]); await archive('03-diff-old'); await mode('new', fixture.newText.split('\n')[0]); await archive('04-diff-new'); await mode('unified', fixture.newText.split('\n')[0]); await archive('05-diff-unified'); view = await mode('split', fixture.newText.split('\n')[0]); assert(view.diff.split); return archive('06-diff-split');
+      await openFile(fixture.readPath); await mode('old', fixture.oldText.split('\n')[0]); await archive('03-diff-old'); await mode('new', fixture.newText.split('\n')[0]); await archive('04-diff-new');
+      if (ux) {
+        await wd.click('.dp-viewport'); await wd.keys([String.fromCharCode(0xe00f)]);
+        await wd.wait('full text actually scrolled', 'return document.querySelector(".dp-viewport").scrollTop>0;');
+        await wd.keys([String.fromCharCode(0xe011)]); await wd.wait('top of diff', 'return document.querySelector(".dp-viewport").scrollTop===0;');
+      }
+      await mode('unified', fixture.newText.split('\n')[0]); await archive('05-diff-unified'); view = await mode('split', fixture.newText.split('\n')[0]); assert(view.diff.split); return archive('06-diff-split');
     });
     await step('worktree-inspect-index-and-working-diff', async () => {
       await historyTab(); await wd.click('.hp-working'); await wait('working node opens changes', view => view.local.visible);
@@ -334,9 +415,20 @@ export async function main(argv = process.argv.slice(2)) {
         }
       }
       const view = await observe(); assert.equal(view.local.hasWriter, false); assertSameSnapshot(accepted.alpha, await repositorySnapshot(run, fixture.repositories.alpha));
-      return { observations, evidence: await archive('07-local-group-path') };
+      if (ux) {
+        await wd.wait('visible local split headings line up with the corresponding body columns', `
+          const panel = [...document.querySelectorAll('.dp-panel.is-split')].find(e => e.getClientRects().length);
+          const heading = panel?.querySelector('.dp-side-head span+span'), body = panel?.querySelector('.dp-half+.dp-half');
+          return !!heading && !!body && Math.abs(heading.getBoundingClientRect().left - body.getBoundingClientRect().left) < 1;
+        `);
+      }
+      await capture(11); return { observations, evidence: await archive('07-local-group-path') };
     });
     await step('directory-four-root-current-repository-navigation', async () => { await open(fixture.root, 'directory', 1); let view = await observe(); assertFourRoots(view, fixture.repositories.alpha); assert(view.repositories.some(item => samePath(item.path, fixture.repositories.bravo))); await wd.click(`.repository-row[data-repository-path=${css(fixture.repositories.bravo)}] .repository-name`); view = await wait('Bravo actual activation', view => samePath(view.shell.path, fixture.repositories.bravo) && view.shell.head === fixture.bravoHead && view.shell.task === 'idle'); assertFourRoots(view, fixture.repositories.bravo); await wd.click(`.repository-row[data-repository-path=${css(fixture.repositories.alpha)}] .repository-name`); view = await wait('Alpha actual reactivation', view => samePath(view.shell.path, fixture.repositories.alpha) && view.shell.task === 'idle'); assertFourRoots(view, fixture.repositories.alpha); assert(view.repositories.find(item => item.current === 'true').branchControl.visible); return archive('08-four-root-navigation'); });
+    if (ux) {
+      const { exerciseWorkbench } = await import('./lib/ux-flow.mjs');
+      await step('ux-workbench-interactions', () => exerciseWorkbench({ wd, fixture, capture, wait, observe, historyTab, selectCommit, openSettings, editSettings, saveSettings, nativeDrag, theme: ux.theme }));
+    }
     await step('settings-deep-global-repository-language-theme-state', async () => {
       await openSettings(); const initial = await observe(); assert.deepEqual(initial.settings.sections, ['appearance', 'history', 'files', 'messages', 'tools', 'defaults', 'shortcuts', 'columns', 'about']);
       await editSettings('appearance', { theme: 'dark', language: 'en', localChangesPosition: 'middle', detailPosition: 'bottom' }); await editSettings('defaults', { 'dialogDefaults.pullMode': 'merge', 'dialogDefaults.resetMode': 'keep' }); await editSettings('shortcuts', { 'shortcuts.find': 'Ctrl+Shift+F' }); await editSettings('tools', { discoveryDepth: 2 }); await saveSettings(); await wait('actual dark layout', view => view.theme === 'dark'); assertWideLayout(await observe()); await archive('09-settings-dark');
@@ -346,7 +438,9 @@ export async function main(argv = process.argv.slice(2)) {
       await openSettings(); await editSettings('appearance', { localChangesPosition: 'inline' }); await saveSettings(); await localTab(); const inline = await wait('actual inline local panel', view => view.local.visible && view.local.inline); assertGroups(inline, gitFacts(run, fixture.repositories.alpha)); await archive('10-inline-local-light');
       await openSettings(); await editSettings('appearance', { localChangesPosition: 'middle' }); await saveSettings(); await wait('actual middle local panel', view => view.local.visible && !view.local.inline);
       await openSettings(); await wd.click('[data-section="about"]'); const about = await wait('native settings diagnostics profile', view => samePath(view.settings.profile, run.profileDirectory)); await wd.click(SELECTORS.settingsClose);
-      const state = await readJson(join(run.profileDirectory, 'state.json')); assert.equal(state.settings.language, 'en'); assert.equal(state.settings.theme, 'light'); assert.equal(state.settings.dialogDefaults.resetMode, 'keep'); assert.equal(state.settings.shortcuts.find, 'Ctrl+Shift+F'); assert.equal(state.settings.discoveryDepth, 2); assert.equal(state.repoSettings[about.shell.path ? (await wd.script('return document.querySelector(".app-shell").dataset.repoId;')) : ''].diffView, 'split'); return { settings: state.settings, diagnosticsProfile: about.settings.profile };
+      const state = await readJson(join(run.profileDirectory, 'state.json')); assert.equal(state.settings.language, 'en'); assert.equal(state.settings.theme, 'light'); assert.equal(state.settings.dialogDefaults.resetMode, 'keep'); assert.equal(state.settings.shortcuts.find, 'Ctrl+Shift+F'); assert.equal(state.settings.discoveryDepth, 2); assert.equal(state.repoSettings[about.shell.path ? (await wd.script('return document.querySelector(".app-shell").dataset.repoId;')) : ''].diffView, 'split');
+      if (ux?.theme === 'dark') { await wd.click('.native-titlebar button[aria-label="Toggle theme"]'); await wait('dark UX theme restored', v => v.theme === 'dark'); }
+      return { settings: state.settings, diagnosticsProfile: about.settings.profile };
     });
     await step('sidebar-real-separator-keyboard-and-collapse', async () => { const before = await observe(); await wd.click(SELECTORS.separator); await wd.keys([KEY.right, KEY.right, KEY.right]); const resized = await wait('real sidebar width changed', view => Math.abs(view.sidebar.width - before.sidebar.width) > 2); await wd.click('.native-titlebar button[aria-label="Collapse repository navigation"]'); await wait('sidebar actually collapsed', view => !view.sidebar); await wd.click('.native-titlebar button[aria-label="Expand repository navigation"]'); const after = await wait('sidebar actually reopened', view => !!view.sidebar); assert(Math.abs(after.sidebar.width - resized.sidebar.width) <= 3); return { before: before.sidebar, resized: resized.sidebar, after: after.sidebar, evidence: await archive('11-sidebar-reopen') }; }, { continueOnFailure: true });
     if (options.suite !== 'smoke') {
@@ -382,9 +476,20 @@ export async function main(argv = process.argv.slice(2)) {
       });
     }
     if (options.suite === 'full') {
-      await step('binary-diff-explicit-no-text', async () => { await open(fixture.repositories.alpha); await selectCommit(fixture.review); await openFile('binary.bin'); const view = await wait('explicit binary diff state', view => /二进制|binary/i.test(view.diff.state ?? '')); assert.equal(view.diff.code.length, 0); return archive('14-binary'); });
-      await step('repository-open-error-explicit-and-cancel-no-write', async () => { const before = await observe(); await wd.click(SELECTORS.open); await selectOption(wd, SELECTORS.openMode, 'repository'); await wd.fill(SELECTORS.openPath, join(fixture.workspace, 'does-not-exist')); await wd.click(SELECTORS.openSubmit); const error = await wait('actual invalid repository error', view => view.errors.length > 0 && view.shell.task === 'idle', 25_000, { allowErrors: true }); assert(samePath(error.shell.path, before.shell.path)); await archive('15-open-error', { allowErrors: true }); await wd.keys([KEY.escape]); if ((await observe({ allowErrors: true })).errors.length) await wd.click('.notice-strip.error button[aria-label="Dismiss error"]'); await wait('explicit error dismissed', view => !view.errors.length); await wd.click(SELECTORS.open); await wd.fill(SELECTORS.openPath, fixture.repositories.bravo); await wd.keys([KEY.escape]); const after = await wait('open dialog cancelled before action', view => !view.dialogs.length); assert.equal(after.shell.path, before.shell.path); return { errors: error.errors, unchangedPath: after.shell.path }; });
-      await step('in-flight-diff-cancel-observed-not-inferred', async () => { await selectCommit(fixture.review); await selectOption(wd, SELECTORS.fileView, 'list'); await wd.click(fileRow(fixture.readPath)); const view = await observe(); if (view.diff.busy !== 'true') throw new BlockedError('Fixture diff finished before a real in-flight cancel control could be observed. Cancellation is not passed by inference.'); await wd.clickText('.dp-state button', 'Cancel'); const cancelled = await wait('actual diff cancelled state', view => /取消|cancel/i.test(view.diff.state ?? '')); return { state: cancelled.diff.state }; }, { allowBlocked: true });
+      await step('binary-diff-explicit-no-text', async () => { await open(fixture.repositories.alpha); await selectCommit(fixture.review); await openFile('binary.bin'); const view = await wait('explicit binary diff state', view => /二进制|binary/i.test(view.diff.state ?? '')); assert.equal(view.diff.code.length, 0); await capture(10); return archive('14-binary'); });
+      await step('repository-open-error-explicit-and-cancel-no-write', async () => { const before = await observe(); await wd.click(SELECTORS.open); await selectOption(wd, SELECTORS.openMode, 'repository'); await wd.fill(SELECTORS.openPath, join(fixture.workspace, 'does-not-exist')); await wd.click(SELECTORS.openSubmit); const error = await wait('actual invalid repository error', view => view.errors.length > 0 && view.shell.task === 'idle', 25_000, { allowErrors: true }); assert(samePath(error.shell.path, before.shell.path)); await capture(2, true); await archive('15-open-error', { allowErrors: true }); await wd.keys([KEY.escape]); if ((await observe({ allowErrors: true })).errors.length) await wd.click('.notice-strip.error button[aria-label="Dismiss error"]'); await wait('explicit error dismissed', view => !view.errors.length); await wd.click(SELECTORS.open); await wd.fill(SELECTORS.openPath, fixture.repositories.bravo); await wd.keys([KEY.escape]); const after = await wait('open dialog cancelled before action', view => !view.dialogs.length); assert.equal(after.shell.path, before.shell.path); return { errors: error.errors, unchangedPath: after.shell.path }; });
+      await step('in-flight-diff-cancel-observed-not-inferred', async () => {
+        await selectCommit(fixture.review); await selectOption(wd, SELECTORS.fileView, 'list');
+        for (const path of ux ? ['zz-cancel.txt', 'zz-retry.txt', 'zz-retry2.txt'] : [fixture.readPath]) {
+          await wd.click(fileRow(path));
+          if (await cancelVisiblePatch(wd, path)) {
+            const cancelled = await wait('actual diff cancelled state', view => view.diff.path === path && view.diff.busy === 'false' && /取消|cancel/i.test(view.diff.state ?? ''));
+            return { state: cancelled.diff.state };
+          }
+          await historyTab();
+        }
+        throw new BlockedError('All uncached patches finished before an in-flight cancellation could be observed.');
+      }, { allowBlocked: true });
       await step('native-review-only-successfully-loaded-files', async () => {
         await selectCommit(fixture.review); await selectOption(wd, SELECTORS.fileView, 'list');
         await wd.clickText('.ci-actions button', 'Start review');
@@ -409,7 +514,7 @@ export async function main(argv = process.argv.slice(2)) {
           assert.equal(error.diff.code.length, 0);
           assert(error.errors.some(message => /bad object|bad blob|unable to read|could not read|missing|does not exist|not a valid object|invalid object|object.*not found|couldn't resolve|unable to resolve/i.test(message)), 'The observed failure must identify the deliberately missing owned object, not any arbitrary UI error.');
           assert(error.errors.some(message => message.includes(target.oid)), 'Missing-object error must reference this exact quarantined blob OID.');
-          await archive('negative-missing-blob', { allowErrors: true });
+          if (ux) assert.equal(error.inspector.reviewed.length, 0); await capture(18, true); await archive('negative-missing-blob', { allowErrors: true });
         } finally {
           assertSameObjectEntry(objectIdentity, await lstat(stored));
           assert.equal((await fingerprint(stored)).sha256, object.sha256, 'Quarantine changed; refuse restoration over unknown bytes.');
@@ -429,6 +534,12 @@ export async function main(argv = process.argv.slice(2)) {
       await wd.call('POST', `${wd.prefix}/window/rect`, { width: 1455, height: 950 }); let windows = await nativeWindow(); assert.equal(windows.length, 1); assert.equal(windows[0].maximized, false); const baseline = windows[0];
       await wd.click(SELECTORS.maximize); const maximized = await until('native IsZoomed after titlebar maximize', async () => { const items = await nativeWindow(); return items.length === 1 && items[0].maximized ? items[0] : false; }, { timeout: 12_000 });
       await wd.click(SELECTORS.maximize); const restored = await until('native IsZoomed after titlebar restore', async () => { const items = await nativeWindow(); return items.length === 1 && !items[0].maximized ? items[0] : false; }, { timeout: 12_000 }); assert(Math.abs(restored.rect.width - baseline.rect.width) <= 2);
+      if (ux) {
+        await wd.call('POST', wd.prefix + '/window/rect', measurementRect);
+        const previous = (await wait('native viewport restored', v => measurementViewport(v.viewport))).sidebar.width;
+        await nativeDrag(SELECTORS.separator, 36, 0); await wait('sidebar drag', v => v.sidebar.width > previous + 8);
+        await capture(17);
+      }
       await archive('16-window-restored'); await wd.click(SELECTORS.minimize); const minimized = await until('native IsIconic after titlebar minimize', async () => { const items = await nativeWindow(); return items.length === 1 && items[0].minimized ? items[0] : false; }, { timeout: 12_000 });
       await wd.call('POST', `${wd.prefix}/window/maximize`, {}); await wd.call('POST', `${wd.prefix}/window/rect`, { width: 1455, height: 950 }); const returned = await until('native window restored by driver', async () => { const items = await nativeWindow(); return items.length === 1 && !items[0].minimized ? items[0] : false; }, { timeout: 12_000 }); return { baseline, maximized, restored, minimized, returned };
     });
@@ -440,17 +551,28 @@ export async function main(argv = process.argv.slice(2)) {
       // then require the persisted file to contain that same pixel width before
       // deleting the session. A scope default alone is not resize evidence.
       await wd.click(SELECTORS.separator); await wd.keys([KEY.right]);
+      if (ux) await selectCommit(fixture.review);
       const baselineView = await observe();
       await until('actual directory sidebar width flushed before restart', async () => { const state = await readJson(join(run.profileDirectory, 'state.json')); return samePath(state.directoryScope?.root, fixture.root) && Math.abs(state.directoryScope.width - baselineView.sidebar.width) <= 3 ? state : false; }, { timeout: 10_000 });
-      const before = await observe(); const beforeNativeRect = await wd.call('GET', `${wd.prefix}/window/rect`); await archive('17-before-reopen');
+      if (ux) await until('selection and theme flushed', async () => {
+        const state = await readJson(join(run.profileDirectory, 'state.json'));
+        return state.settings.theme === ux.theme && Object.values(state.views).some(view => view.selected === fixture.review);
+      });
+      await restoreViewport(wd, async () => (await observe()).viewport);
+      const before = await wait('stable viewport before restart', v => measurementViewport(v.viewport)); const beforeNativeRect = await wd.call('GET', `${wd.prefix}/window/rect`); await archive('17-before-reopen');
       const oldSession = { ...run.manifest.session, closedAt: new Date().toISOString() };
       await wd.call('DELETE', wd.prefix); wd.sessionId = null; run.manifest.session = null; (run.manifest.sessions ??= []).push(oldSession); lastSequence = undefined; await run.save();
       const session = await wd.call('POST', '/session', { capabilities: { alwaysMatch: { 'tauri:options': { application: run.manifest.binary.path, args: [`--profile-dir=${run.profileDirectory}`], webviewOptions: { userDataFolder: run.manifest.webviewDataDirectory } } } } }, 90_000); wd.sessionId = session.sessionId; assert(wd.sessionId); assert.notEqual(wd.sessionId, oldSession.id); run.manifest.session = { id: wd.sessionId, endpoint: wd.endpoint, capabilities: session.capabilities, createdAt: new Date().toISOString(), restartedFrom: oldSession.id, args: oldSession.args, webviewOptions: oldSession.webviewOptions }; await owned.snapshot(); await run.save();
       await wd.call('POST', `${wd.prefix}/window/rect`, { width: beforeNativeRect.width, height: beforeNativeRect.height, x: beforeNativeRect.x, y: beforeNativeRect.y });
-      const after = await wait('same native isolated profile reopened', view => view.shell.task === 'idle' && samePath(view.shell.path, before.shell.path), 60_000); assert.equal(after.theme, 'light'); assert.equal(after.locale, 'en'); assert.equal(after.trust.trusted, true); assert.equal(after.viewport.width, before.viewport.width, 'Restart width comparison requires the same real viewport.'); assert.equal(after.viewport.height, before.viewport.height); assert.equal(after.viewport.dpr, before.viewport.dpr, 'Restart width comparison requires the same real DPI.'); if (before.sidebar && after.sidebar) assert(Math.abs(after.sidebar.width - before.sidebar.width) <= 3); assertFourRoots(after, after.shell.path); assert.equal((await fingerprint(options.binary)).sha256, run.manifest.binary.sha256); return archive('18-reopened');
+      await restoreViewport(wd, () => wd.script('return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio}'));
+      const after = await wait('same native isolated profile reopened', view => view.shell.task === 'idle' && samePath(view.shell.path, before.shell.path) && measurementViewport(view.viewport), 60_000); assert.equal(after.theme, ux?.theme ?? 'light'); assert.equal(after.locale, 'en'); assert.equal(after.trust.trusted, true); assert.equal(after.viewport.width, before.viewport.width, 'Restart width comparison requires the same real viewport.'); assert.equal(after.viewport.height, before.viewport.height); assert.equal(after.viewport.dpr, before.viewport.dpr, 'Restart width comparison requires the same real DPI.'); if (before.sidebar && after.sidebar) assert(Math.abs(after.sidebar.width - before.sidebar.width) <= 3); assertFourRoots(after, after.shell.path); assert.equal((await fingerprint(options.binary)).sha256, run.manifest.binary.sha256); if (ux) {
+        await wait('restored selected commit', v => v.history.rows.some(item => item.oid === fixture.review && item.selected));
+        await capture(20); await archive('18-reopened'); const bravo = await open(fixture.repositories.bravo); assert.equal(bravo.trust.trusted, false); return { restoredSelection: fixture.review, unconfirmedRepositoryReadOnly: true };
+      }
+      return archive('18-reopened');
     }, { continueOnFailure: true });
     await step('native-titlebar-close-actual-window-exit', async () => { await wd.click(SELECTORS.close); const exited = await until('owned application native window actually closed', async () => (await nativeWindow()).length === 0, { timeout: 15_000 }); return { nativeWindowClosed: exited, source: 'automated-test' }; });
-  } catch (error) { failure = error; run.manifest.error = errorInfo(error); run.manifest.status = error instanceof BlockedError ? 'blocked' : 'failed'; }
+  } catch (error) { if (ux) console.log('QG_DIAG=' + failureMarker(error)); failure = error; run.manifest.error = errorInfo(error); run.manifest.status = error instanceof BlockedError ? 'blocked' : 'failed'; }
   finally {
     wd ??= run.webDriver;
     // Failure evidence is captured before cleanup, including startDesktop failures.
@@ -463,7 +585,7 @@ export async function main(argv = process.argv.slice(2)) {
     try { run.manifest.cleanup = await owned.cleanup(); if (run.manifest.cleanup.remaining?.length || run.manifest.cleanup.errors?.length) throw new Error('Exact owned process cleanup was incomplete.'); } catch (error) { cleanupErrors.push({ phase: 'owned-cleanup', ...errorInfo(error) }); }
     if (fixture) {
       const after = {};
-      try { for (const [name, path] of Object.entries(fixture.repositories)) after[name] = await repositorySnapshot(run, path); await json(join(run.output, 'repository-after.json'), after); for (const name of Object.keys(accepted)) assertSameSnapshot(accepted[name], after[name], `final integrity ${name}`); run.manifest.integrity = { status: 'passed', repositories: Object.keys(after), acceptedMutations: mutations.length }; }
+      try { for (const [name, path] of Object.entries(fixture.repositories)) after[name] = await repositorySnapshot(run, path); await json(join(run.output, 'repository-after.json'), after); for (const name of Object.keys(accepted)) { assertSameSnapshot(accepted[name], after[name], `final integrity ${name}`); if (ux) assert.equal((await fingerprint(join(after[name].identity.gitDir, 'config'))).sha256, accepted[name].configSha256); } run.manifest.integrity = { status: 'passed', repositories: Object.keys(after), acceptedMutations: mutations.length }; }
       catch (error) { run.manifest.integrity = { status: 'failed', error: errorInfo(error) }; run.manifest.status = 'failed'; }
     }
     clearTimeout(timer); process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);
@@ -473,9 +595,9 @@ export async function main(argv = process.argv.slice(2)) {
     if (run.manifest.status === 'passed' && (run.manifest.coverage.missing.length || run.manifest.coverage.duplicates.length || run.manifest.coverage.failed.length)) run.manifest.status = 'failed';
     if (run.manifest.status === 'passed' && run.manifest.coverage.blocked.length) run.manifest.status = 'blocked';
     run.manifest.finishedAt = new Date().toISOString(); await run.save();
-    await json(join(run.output, 'report.json'), { schemaVersion: 1, kind: 'vue-desktop', startedAt: run.manifest.startedAt, finishedAt: run.manifest.finishedAt, source: 'automated-test', status: run.manifest.status, suite: options.suite, scenarioFilter: options.only ?? null, assisted: Boolean(run.manifest.vue.assistedLocalResize), coverage: run.manifest.coverage, binary: run.manifest.binary, results: run.manifest.results, integrity: run.manifest.integrity, cleanup: run.manifest.cleanup, cleanupErrors, limitations: run.manifest.vue.limitations, error: run.manifest.error });
+    await json(join(run.output, 'report.json'), { schemaVersion: 1, kind: 'vue-desktop', runId: process.env.QG_SANDBOX_RUN_ID, startedAt: run.manifest.startedAt, finishedAt: run.manifest.finishedAt, source: 'automated-test', status: run.manifest.status, suite: options.suite, scenarioFilter: options.only ?? null, assisted: Boolean(run.manifest.vue.assistedLocalResize), coverage: run.manifest.coverage, binary: run.manifest.binary, results: run.manifest.results, integrity: run.manifest.integrity, cleanup: run.manifest.cleanup, cleanupErrors, limitations: run.manifest.vue.limitations, error: run.manifest.error });
     console.log(`${run.manifest.status.toUpperCase()} ${join(run.output, 'report.json')}`); process.exitCode = run.manifest.status === 'passed' ? 0 : run.manifest.status === 'blocked' ? 2 : 1;
   }
   return run.manifest;
 }
-if (isMain(import.meta.url)) main().catch(error => { console.error(error.stack ?? error); process.exitCode = error instanceof BlockedError ? 2 : 1; });
+if (isMain(import.meta.url)) main().catch(error => { console.log('QG_DIAG=' + failureMarker(error)); console.error(error.stack ?? error); process.exitCode = error instanceof BlockedError ? 2 : 1; });

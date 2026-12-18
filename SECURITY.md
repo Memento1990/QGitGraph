@@ -1,6 +1,6 @@
 # 安全模型：0.3.0 Vue 迁移候选（未发布）
 
-QGitGraph 是本地 Git 客户端，不是恶意仓库沙箱。当前正式前端为 Vue 3 / Reka UI / shadcn-vue，业务通过类型化 Tauri IPC 调用 Rust Host；没有通用 HTTP 或 shell bridge。本文说明当前实现边界，不代表候选已发布或所有安全/环境验收已通过。最新已确认公开稳定版仍为 v0.2.2。
+QGitGraph 是本地 Git 客户端，不是恶意仓库沙箱。当前正式前端为 Vue 3 / Reka UI / shadcn-vue，业务通过类型化 Tauri IPC 调用 Rust Host；没有通用 HTTP 或 shell bridge。本文说明当前实现边界，不代表候选已发布或所有安全/环境验收已通过。公开发行状态以 GitHub 上非草稿的正式 Release 为准，不能从本地交付目录推断。
 
 ## 原生信任与授权 epoch
 

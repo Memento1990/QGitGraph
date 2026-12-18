@@ -214,7 +214,7 @@ export interface ConfigImport { version: number; settings: SettingsPatch; warnin
 export interface Diagnostics {
   appVersion: string; gitVersion: string | null; gitPath: string | null; platform: string;
   hostMode?: 'desktop' | 'browser';
-  configDirectory?: string; warnings?: string[]; performanceEnabled?: boolean;
+  configDirectory?: string | null; warnings?: string[]; performanceEnabled?: boolean;
 }
 export interface NativePerformanceSpan {
   id: number; sequence: number; requestId: string; phase: string; verb: string;
@@ -226,7 +226,7 @@ export interface NativePerformanceData {
   spans: NativePerformanceSpan[];
   active: { id: number; requestId: string; phase: string; verb: string; startedAt: number; elapsedMs: number }[];
 }
-export interface AppError { code: string; message: string; detail?: string }
+export interface AppError { code: string; message: string; detail?: string | null }
 
 export interface Host {
   diagnostics(): Promise<Diagnostics>;

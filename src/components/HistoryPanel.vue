@@ -1,15 +1,22 @@
 <script setup lang="ts">
+import DisclosureButton from '@/components/ui/DisclosureButton.vue';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import NativeSelect from '@/components/ui/NativeSelect.vue';
+import { Notice, FloatingHint } from '@/components/ui/feedback';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue';
 import type { AppSettings, Commit, GitRef, HistoryQuery, Host, SettingsPatch, WorkingState } from '../shared/protocol';
 import type { WorkspaceHistoryQuery } from '../controllers/workspace';
 import type { GraphEdge, GraphRow } from '../lib/graph';
-import { RowLayout } from '../ui/navigation';
+import { RowLayout } from '../lib/navigation';
 import { combinedRefs, visibleRefs } from '../lib/graph-refs';
 import { HistoryLayoutCache } from '../lib/performance-models';
 import { countWorkingFiles } from '../lib/status';
 import { commitDate, formatDate, shortOid } from '../lib/format';
 import { useLocale } from '../lib/vue-locale';
-import { Requests } from '../lib/state';
+import { Requests } from '../lib/requests';
 import AuthorAvatar from './AuthorAvatar.vue';
 import MessageText from './MessageText.vue';
 import SizeHandle from './SizeHandle.vue';
@@ -33,7 +40,7 @@ const emit = defineEmits<{
 }>();
 const list = ref<HTMLElement>(), scrollTop = ref(0), scrollLeft = ref(0), height = ref(500), width = ref(0);
 const search = ref(props.query?.search ?? ''), composing = ref(false);
-const searchInput = ref<HTMLInputElement>();
+const searchInput = ref<InstanceType<typeof Input>>();
 const tooltipId = useId();
 const requests = new Requests(id => props.host?.cancel(id) ?? Promise.resolve());
 type Preview = { head: boolean; names: string[]; more: number };
@@ -118,8 +125,8 @@ function resize(key: WidthKey | 'message', value: number, final = false): void {
   preview.value = final ? null : { key, value };
   if (final && value !== props.settings.columnWidths[key]) emit('preferences', { columnWidths: { [key]: value } });
 }
-function toggleColumn(key: keyof AppSettings['columns'], event: Event): void {
-  emit('preferences', { columns: { [key]: (event.target as HTMLInputElement).checked } });
+function toggleColumn(key: keyof AppSettings['columns'], checked: boolean): void {
+  emit('preferences', { columns: { [key]: checked } });
 }
 function dateChanged(key: 'dateSource' | 'dateFormat', event: Event): void {
   const value = (event.target as HTMLSelectElement).value;
@@ -249,27 +256,27 @@ defineExpose({ reveal, focusSearch, center: (oid: string) => reveal(oid, true), 
 <template>
   <section class="hp-panel" :aria-label="text('提交历史', 'Commit history')" :style="{ '--history-columns': columns, fontSize: `${settings.fontSize}px` }" @pointercancel="preview = null">
     <header class="hp-toolbar">
-      <h2>{{ text('提交历史', 'Commit history') }} <span class="hp-count">{{ commits.length.toLocaleString() }}</span></h2>
-      <label><span class="sr-only">{{ text('历史范围', 'History scope') }}</span><select :value="query?.scope?.kind ?? 'all'" @change="querySelect($event, 'scope')"><option value="all">{{ text('所有分支', 'All branches') }}</option><option value="head">{{ text('当前 HEAD', 'Current HEAD') }}</option><option v-if="query?.scope?.kind === 'refs' || query?.scope?.kind === 'glob'" :value="query.scope.kind">{{ text('指定引用', 'Selected refs') }}</option></select></label>
-      <select :aria-label="text('历史顺序', 'History order')" :value="query?.order ?? settings.order" @change="querySelect($event, 'order')"><option value="date">{{ text('提交时间', 'Commit date') }}</option><option value="topo">{{ text('拓扑顺序', 'Topology') }}</option><option value="author-date">{{ text('作者时间', 'Author date') }}</option></select>
-      <div class="hp-search"><label for="history-search" class="sr-only">{{ text('搜索历史', 'Search history') }}</label><input ref="searchInput" id="history-search" v-model="search" type="search" :placeholder="text('搜索历史…', 'Search history…')" @input="searchChanged" @compositionstart="composing = true" @compositionend="composing = false; searchChanged()"></div>
-      <label><span class="sr-only">{{ text('搜索字段', 'Search field') }}</span><select :value="query?.searchMode ?? 'all'" @change="querySelect($event, 'searchMode')"><option value="all">{{ text('全部字段', 'All fields') }}</option><option value="message">{{ text('提交说明', 'Message') }}</option><option value="author">{{ text('作者', 'Author') }}</option><option value="hash">OID</option><option value="date">{{ text('日期', 'Date') }}</option><option value="refs">{{ text('引用', 'References') }}</option></select></label>
-      <button type="button" class="hp-display-toggle" :aria-expanded="displayOpen ? 'true' : 'false'" aria-controls="history-display" @click="displayOpen = !displayOpen">{{ text('列与日期', 'Columns & dates') }}</button>
-      <button type="button" class="hp-containment" :disabled="selectedIndex < 0" :title="text('包含所选提交的引用', 'References containing the selected commit')" @click="selected && emit('containment', selected)">{{ text('包含关系…', 'Containment…') }}</button>
+      <h2>{{ text('提交历史', 'Commit history') }} <Badge class="hp-count">{{ commits.length.toLocaleString() }}</Badge></h2>
+      <label><span class="sr-only">{{ text('历史范围', 'History scope') }}</span><NativeSelect :value="query?.scope?.kind ?? 'all'" @change="querySelect($event, 'scope')"><option value="all">{{ text('所有分支', 'All branches') }}</option><option value="head">{{ text('当前 HEAD', 'Current HEAD') }}</option><option v-if="query?.scope?.kind === 'refs' || query?.scope?.kind === 'glob'" :value="query.scope.kind">{{ text('指定引用', 'Selected refs') }}</option></NativeSelect></label>
+      <NativeSelect :aria-label="text('历史顺序', 'History order')" :value="query?.order ?? settings.order" @change="querySelect($event, 'order')"><option value="date">{{ text('提交时间', 'Commit date') }}</option><option value="topo">{{ text('拓扑顺序', 'Topology') }}</option><option value="author-date">{{ text('作者时间', 'Author date') }}</option></NativeSelect>
+      <div class="hp-search"><label for="history-search" class="sr-only">{{ text('搜索历史', 'Search history') }}</label><Input ref="searchInput" id="history-search" v-model="search" type="search" :placeholder="text('搜索历史…', 'Search history…')" @input="searchChanged" @compositionstart="composing = true" @compositionend="composing = false; searchChanged()" /></div>
+      <label><span class="sr-only">{{ text('搜索字段', 'Search field') }}</span><NativeSelect :value="query?.searchMode ?? 'all'" @change="querySelect($event, 'searchMode')"><option value="all">{{ text('全部字段', 'All fields') }}</option><option value="message">{{ text('提交说明', 'Message') }}</option><option value="author">{{ text('作者', 'Author') }}</option><option value="hash">OID</option><option value="date">{{ text('日期', 'Date') }}</option><option value="refs">{{ text('引用', 'References') }}</option></NativeSelect></label>
+      <DisclosureButton type="button" class="hp-display-toggle" :expanded="displayOpen" aria-controls="history-display" @click="displayOpen = !displayOpen">{{ text('列与日期', 'Columns & dates') }}</DisclosureButton>
+      <Button type="button" class="hp-containment" :disabled="selectedIndex < 0" :title="text('包含所选提交的引用', 'References containing the selected commit')" @click="selected && emit('containment', selected)">{{ text('包含关系…', 'Containment…') }}</Button>
       <slot name="toolbar" />
     </header>
     <div v-if="displayOpen" id="history-display" class="hp-display" role="group" :aria-label="text('列与日期', 'Columns and dates')">
-      <label v-for="key in optionalColumns" :key="key"><input type="checkbox" :data-column="key" :checked="settings.columns[key]" @change="toggleColumn(key, $event)">{{ columnNames[key] }}</label>
-      <select :aria-label="text('日期来源', 'Date source')" :value="settings.dateSource" @change="dateChanged('dateSource', $event)">
+      <label v-for="key in optionalColumns" :key="key"><Checkbox :aria-label="columnNames[key]" :data-column="key" :model-value="settings.columns[key]" @update:model-value="toggleColumn(key, $event === true)" />{{ columnNames[key] }}</label>
+      <NativeSelect :aria-label="text('日期来源', 'Date source')" :value="settings.dateSource" @change="dateChanged('dateSource', $event)">
         <option value="author">{{ text('作者时间', 'Author date') }}</option><option value="committer">{{ text('提交者时间', 'Committer date') }}</option>
-      </select>
-      <select :aria-label="text('日期格式', 'Date format')" :value="settings.dateFormat" @change="dateChanged('dateFormat', $event)">
+      </NativeSelect>
+      <NativeSelect :aria-label="text('日期格式', 'Date format')" :value="settings.dateFormat" @change="dateChanged('dateFormat', $event)">
         <option value="relative">{{ text('相对时间', 'Relative') }}</option><option value="local">{{ text('本地日期与时间', 'Local date and time') }}</option><option value="date">{{ text('本地日期', 'Local date') }}</option>
         <option value="iso">{{ text('ISO 日期与时间', 'ISO date and time') }}</option><option value="iso-date">{{ text('ISO 日期', 'ISO date') }}</option>
-      </select>
+      </NativeSelect>
     </div>
-    <div v-if="comparisonBase" class="hp-base">{{ text('比较基准', 'Comparison base') }} <code>{{ shortOid(comparisonBase) }}</code><button type="button" @click="emit('comparisonBase', null)">{{ text('清除', 'Clear') }}</button><button v-if="selected && selected !== comparisonBase" type="button" @click="emit('compare', { base: comparisonBase, target: selected })">{{ text('与选中提交比较', 'Compare with selection') }}</button></div>
-    <div v-if="error" class="hp-error" role="alert">{{ error }} <button type="button" @click="emit('retry')">{{ text('重试', 'Retry') }}</button></div>
+    <div v-if="comparisonBase" class="hp-base">{{ text('比较基准', 'Comparison base') }} <code>{{ shortOid(comparisonBase) }}</code><Button type="button" @click="emit('comparisonBase', null)">{{ text('清除', 'Clear') }}</Button><Button v-if="selected && selected !== comparisonBase" type="button" @click="emit('compare', { base: comparisonBase, target: selected })">{{ text('与选中提交比较', 'Compare with selection') }}</Button></div>
+    <Notice v-if="error" class="hp-error" role="alert">{{ error }} <Button type="button" @click="emit('retry')">{{ text('重试', 'Retry') }}</Button></Notice>
     <div class="hp-column-clip">
       <div class="hp-columns" :style="{ minWidth: `${minWidth}px`, width: width ? `${width}px` : undefined, transform: `translateX(${-scrollLeft}px)` }">
         <div v-for="key in headerKeys" :key="key" :data-column="key" class="hp-heading">
@@ -281,7 +288,7 @@ defineExpose({ reveal, focusSearch, center: (oid: string) => reveal(oid, true), 
     </div>
     <div ref="list" class="hp-list" role="listbox" :aria-label="text('提交列表', 'Commits')" :aria-busy="loading" :aria-activedescendant="activeId" tabindex="0" @scroll="onScroll" @keydown="keydown">
       <div class="hp-canvas" :style="{ height: `${geometry.totalHeight}px`, minWidth: `${minWidth}px` }">
-        <button v-if="workingRow && working && counts" type="button" class="hp-working" data-oid="WORKTREE" :style="{ height: `${rowHeight}px` }" :title="text('打开本地修改', 'Open local changes')" @click="emit('openWorking')">
+        <Button v-if="workingRow && working && counts" type="button" class="hp-working" data-oid="WORKTREE" :style="{ height: `${rowHeight}px` }" :title="text('打开本地修改', 'Open local changes')" @click="emit('openWorking')">
           <svg class="hp-graph" :width="widths.graph" :height="rowHeight" aria-hidden="true">
             <path v-for="(edge, i) in workingRow.edges" :key="i" :d="edgePath(edge)" :stroke="color(edge.color)" fill="none" stroke-width="1.5" stroke-dasharray="3 3" />
             <circle class="hp-node" :cx="16 + workingRow.lane * 14" :cy="rowHeight / 2" r="4.2" :fill="settings.uncommittedStyle === 'open' ? 'var(--panel)' : color(workingRow.color)" :stroke="color(workingRow.color)" stroke-width="1.6" />
@@ -291,7 +298,7 @@ defineExpose({ reveal, focusSearch, center: (oid: string) => reveal(oid, true), 
             <span v-if="working.operation">{{ working.operation }}</span><span v-if="working.conflicts" class="hp-conflicts">{{ working.conflicts }} {{ text('项冲突', 'conflicts') }}</span>
           </span>
           <span v-if="settings.columns.date" class="hp-time">{{ text('未提交', 'Uncommitted') }}</span>
-        </button>
+        </Button>
         <div v-for="row in visible" :id="`history-row-${row.commit.oid}`" :key="row.commit.oid" class="hp-row" :aria-describedby="tip?.oid === row.commit.oid ? tooltipId : undefined" @pointerenter="hover(row.commit.oid, $event)" @pointerleave="hideTip" @pointerdown="hideTip" :class="{ 'is-selected': row.commit.oid === selected, 'is-base': row.commit.oid === comparisonBase, 'is-muted': settings.muteMerges && row.commit.parents.length > 1 || settings.muteNonAncestors && row.commit.inHead === false }" role="option" :aria-selected="row.commit.oid === selected" :aria-posinset="row.index - offset + 1" :aria-setsize="hasMore ? -1 : commits.length" :style="{ top: `${geometry.top(row.index)}px`, height: `${rowHeight}px` }" @click="choose(row.commit, $event)" @contextmenu.prevent="emit('context', { commit: row.commit, event: $event })">
           <svg v-if="row.graph" class="hp-graph" :width="widths.graph" :height="rowHeight" :style="{ opacity: graphOpacity(row.graph) }" aria-hidden="true">
             <path v-for="(edge, edgeIndex) in row.graph.edges" :key="edgeIndex" :d="edgePath(edge)" :stroke="color(edge.color)" fill="none" stroke-width="1.5" />
@@ -303,7 +310,7 @@ defineExpose({ reveal, focusSearch, center: (oid: string) => reveal(oid, true), 
             <span v-if="row.commit.oid === headOid" class="hp-head">HEAD</span>
             <span class="hp-labels">
               <span v-for="group in row.labels" :key="group[0].fullName" :class="{ 'hp-combined': group.length > 1 }">
-                <button v-for="refLabel in group" :key="refLabel.fullName" type="button" class="hp-ref" :class="[`ref-${refLabel.kind}`, { current: refLabel.current }]" :data-ref="refLabel.fullName" :title="refLabel.upstream ? `${refLabel.fullName} → ${refLabel.upstream}` : refLabel.fullName" :aria-label="`${text('引用菜单', 'Reference menu')}: ${refLabel.fullName}`" aria-haspopup="menu" @click="refContext(refLabel, row.commit, $event)" @contextmenu="refContext(refLabel, row.commit, $event)" @keydown="refKey(refLabel, row.commit, $event)">{{ refLabel.name }}</button>
+                <Button v-for="refLabel in group" :key="refLabel.fullName" type="button" class="hp-ref" :class="[`ref-${refLabel.kind}`, { current: refLabel.current }]" :data-ref="refLabel.fullName" :title="refLabel.upstream ? `${refLabel.fullName} → ${refLabel.upstream}` : refLabel.fullName" :aria-label="`${text('引用菜单', 'Reference menu')}: ${refLabel.fullName}`" aria-haspopup="menu" @click="refContext(refLabel, row.commit, $event)" @contextmenu="refContext(refLabel, row.commit, $event)" @keydown="refKey(refLabel, row.commit, $event)">{{ refLabel.name }}</Button>
               </span>
             </span>
             <MessageText class="hp-subject" :title="row.commit.subject" :text="row.commit.subject || text('（无主题）', '(No subject)')" :settings="settings" inline @open-url="emit('openUrl', $event)" />
@@ -315,30 +322,30 @@ defineExpose({ reveal, focusSearch, center: (oid: string) => reveal(oid, true), 
         <div v-if="geometry.slotIndex >= 0" class="hp-inline-inspector" :style="{ top: `${geometry.slotTop}px`, height: `${geometry.slotHeight}px`, left: `${scrollLeft}px`, width: `${width}px` }" role="region" :aria-label="text('内嵌提交详情', 'Inline commit details')"><slot name="inspector" /></div>
       </div>
       <div v-if="!commits.length && !workingCount && !loading && !error" class="hp-empty">{{ text('没有匹配的提交。请调整范围或搜索条件。', 'No matching commits. Adjust the scope or search.') }}</div>
-      <div v-if="loading" class="hp-loading" role="status">{{ text('正在读取历史…', 'Reading history…') }}</div>
-      <div v-if="hasMore" class="hp-more"><button type="button" :disabled="loading" @click="requested = false; requestMore()">{{ loading ? text('读取中…', 'Loading…') : text('加载更多历史', 'Load more history') }}</button></div>
+      <Notice loading v-if="loading" class="hp-loading" role="status">{{ text('正在读取历史…', 'Reading history…') }}</Notice>
+      <div v-if="hasMore" class="hp-more"><Button type="button" :disabled="loading" @click="requested = false; requestMore()">{{ loading ? text('读取中…', 'Loading…') : text('加载更多历史', 'Load more history') }}</Button></div>
     </div>
-    <div v-if="tip" :id="tooltipId" role="tooltip" class="hp-tip" :style="{ left: tip.left + 'px', top: tip.top + 'px', transform: tip.above ? 'translateY(-100%)' : undefined }">
+    <FloatingHint v-if="tip" :id="tooltipId" class="hp-tip" :style="{ left: tip.left + 'px', top: tip.top + 'px', transform: tip.above ? 'translateY(-100%)' : undefined }">
       <strong>{{ shortOid(tip.oid) }} · {{ tip.head ? text('包含在 HEAD 中', 'In HEAD') : text('不在 HEAD 中', 'Not in HEAD') }}</strong>
       <div>{{ tip.names.join(', ') || text('没有包含该提交的引用', 'No containing references') }}<span v-if="tip.more"> … +{{ tip.more }}</span></div>
-    </div>
+    </FloatingHint>
     <footer class="hp-footer"><span>{{ commits.length.toLocaleString() }} {{ text('个已加载提交', 'loaded commits') }}{{ hasMore ? text(' · 还有更多', ' · More available') : '' }}</span><span>{{ text('Shift / Ctrl / Cmd + 点击比较 · 方向键浏览', 'Shift / Ctrl / Cmd + click to compare · Arrow keys to browse') }}</span></footer>
   </section>
 </template>
 
 <style scoped>
-.hp-panel { display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; overflow:hidden; background:var(--panel,#17191c); color:var(--text,#e6e8eb); font-family:"Segoe UI","Microsoft YaHei UI",sans-serif; }
-.hp-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; flex-shrink:0; min-width:0; max-width:100%; min-height:48px; box-sizing:border-box; padding:8px 12px; border-bottom:1px solid var(--line,#2b2e32); }
+.hp-panel { display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; overflow:hidden; background:var(--panel); color:var(--text); font-family:"Segoe UI","Microsoft YaHei UI",sans-serif; }
+.hp-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; flex-shrink:0; min-width:0; max-width:100%; min-height:48px; box-sizing:border-box; padding:8px 12px; border-bottom:1px solid var(--line); }
 .hp-toolbar > label { flex:0 1 auto; min-width:0; max-width:100%; }
 .hp-toolbar select { width:100%; min-width:0; max-width:116px; box-sizing:border-box; }
 .hp-toolbar :deep(button) { flex-shrink:0; max-width:100%; white-space:nowrap; }
 .hp-display { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:6px 12px; border-bottom:1px solid var(--line); font-size:12px; }
-.hp-display label { display:flex; gap:4px; align-items:center; } .hp-display input { margin:0; min-height:0; accent-color:var(--brand); } .hp-display select { max-width:100%; }
+.hp-display label { display:flex; gap:4px; align-items:center; } .hp-display [data-slot="checkbox"] { margin:0; padding:0; min-height:0; } .hp-display select { max-width:100%; }
 .hp-display-toggle[aria-expanded="true"] { border-color:var(--brand); color:var(--brand); }
 h2 { margin:0; display:flex; flex:0 1 auto; min-width:0; align-items:center; gap:6px; font-size:13px; font-weight:600; white-space:nowrap; }
-.hp-count { flex-shrink:0; color:var(--muted,#979da5); border:1px solid var(--line); border-radius:3px; padding:0 5px; font-size:11px; font-variant-numeric:tabular-nums; }
-select,input,button { color:inherit; font:inherit; font-size:12px; border:1px solid var(--line); background:var(--panel-muted,#121416); border-radius:4px; min-height:28px; padding:3px 7px; }
-select { max-width:130px; } button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; } :is(button,input,select):focus-visible { outline:2px solid var(--brand,#b1d5be); outline-offset:1px; }
+.hp-count { flex-shrink:0; color:var(--muted); border:1px solid var(--line); border-radius:3px; padding:0 5px; font-size:11px; font-variant-numeric:tabular-nums; }
+select,input,button { color:inherit; font:inherit; font-size:12px; border:1px solid var(--line); background:var(--panel-muted); border-radius:4px; min-height:28px; padding:3px 7px; }
+select { max-width:130px; } button { cursor:pointer; } button:disabled { opacity:.5; cursor:default; } :is(button,input,select):focus-visible { outline:2px solid var(--brand); outline-offset:1px; }
 .hp-search { margin-left:auto; min-width:min(128px,100%); max-width:240px; flex:1 1 152px; } .hp-search input { width:100%; min-width:0; box-sizing:border-box; }
 .hp-column-clip { overflow:clip; flex-shrink:0; border-bottom:1px solid var(--line); background:var(--panel-muted); } .hp-columns,.hp-row,.hp-working { display:grid; grid-template-columns:var(--history-columns); align-items:center; }
 .hp-columns { height:30px; color:var(--muted); font-size:11px; } .hp-heading { display:flex; align-items:center; justify-content:space-between; padding-left:10px; white-space:nowrap; height:100%; }
@@ -360,7 +367,7 @@ select { max-width:130px; } button { cursor:pointer; } button:disabled { opacity
 .hp-ref.current { color:var(--brand); border-color:color-mix(in srgb,var(--brand) 35%,var(--line)); }
 .hp-time,.hp-author,.hp-hash { padding-left:10px; padding-right:8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--muted); font-size:12px; }
 .hp-hash { font-family:Consolas,"Cascadia Code",monospace; font-size:11px; }.hp-base { display:flex; align-items:center; gap:8px; padding:5px 14px; color:var(--brand); border-bottom:1px solid var(--line); font-size:12px; }
-.hp-error { color:var(--danger,#e8a09b); padding:8px 14px; white-space:pre-wrap; }.hp-empty,.hp-loading,.hp-more { text-align:center; padding:26px 14px; color:var(--muted); font-size:12px; }
+.hp-error { color:var(--danger); padding:8px 14px; white-space:pre-wrap; }.hp-empty,.hp-loading,.hp-more { text-align:center; padding:26px 14px; color:var(--muted); font-size:12px; }
 .hp-tip { position:fixed; z-index:15; pointer-events:none; max-width:360px; max-height:40vh; overflow:hidden; overflow-wrap:anywhere; padding:8px 10px; border:1px solid var(--line); border-radius:4px; background:var(--panel); color:var(--text); font-size:12px; }
 .hp-footer { display:flex; justify-content:space-between; gap:12px; padding:5px 14px; border-top:1px solid var(--line); font-size:11px; color:var(--muted); flex-shrink:0; }
 .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }

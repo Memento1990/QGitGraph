@@ -24,6 +24,7 @@ function client(component: Component, path: string) {
   target.render = new Function('Vue', ts.transpileModule(result.code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText)(Vue);
   delete target.ssrRender;
 }
+for (const [path, component] of Object.entries(import.meta.glob('../src/components/ui/**/*.vue', { eager: true, import: 'default' }))) client(component as Component, path);
 client(HistoryPanel, '../src/components/HistoryPanel.vue');
 client(SizeHandle, '../src/components/SizeHandle.vue');
 
@@ -45,7 +46,8 @@ class ElementNode {
   async fire(name: string, extra: Record<string, unknown> = {}) {
     const event = { target: this, currentTarget: this, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...extra };
     for (let node: ElementNode | null = this; node; node = node.parent) {
-      node.props[`on${name}`]?.(event);
+      const handlers = node.props[`on${name}`];
+      for (const handler of Array.isArray(handlers) ? handlers : handlers ? [handlers] : []) handler(event);
       if (event.stopPropagation.mock.calls.length) break;
     }
     await nextTick();
@@ -64,7 +66,7 @@ const renderer = createRenderer<ElementNode, ElementNode>({
   remove(node) { if (node.parent) node.parent.children.splice(node.parent.children.indexOf(node), 1); node.parent = null; },
 });
 const apps: { unmount(): void }[] = [];
-beforeEach(() => { initI18n('en', []); vi.stubGlobal('Document', class {}); vi.stubGlobal('ShadowRoot', class {}); vi.stubGlobal('document', { removeEventListener: vi.fn() }); });
+beforeEach(() => { initI18n('en', []); vi.stubGlobal('Element', ElementNode); vi.stubGlobal('Document', class {}); vi.stubGlobal('ShadowRoot', class {}); vi.stubGlobal('document', { querySelector: () => null, removeEventListener: vi.fn() }); });
 afterEach(() => { for (const app of apps.splice(0)) app.unmount(); vi.unstubAllGlobals(); });
 const oid = (id: string) => id.repeat(40);
 const commit = (id: string, patch: Partial<Commit> = {}): Commit => ({ oid: oid(id), parents: [], refs: [], subject: `Subject ${id}`, author: 'Writer', email: 'writer@example.test', authoredAt: 1704067200, committedAt: 1704240000, ...patch });
@@ -140,7 +142,7 @@ describe('formal history graph and table', () => {
     await f.root.find('hp-display-toggle').fire('Click');
     for (const key of ['date', 'author', 'commit'] as const) {
       const checkbox = f.root.find('hp-display').nodes.find(node => node.props['data-column'] === key)!;
-      await checkbox.fire('Change', { target: { checked: false } }); expect(f.onPreferences).toHaveBeenLastCalledWith({ columns: { [key]: false } });
+      expect(checkbox.props['aria-checked']).toBe(true); await checkbox.fire('Click'); expect(f.onPreferences).toHaveBeenLastCalledWith({ columns: { [key]: false } });
       f.input.settings = settings({ columns: { ...DEFAULT_SETTINGS.columns, [key]: false } }); await nextTick();
       expect(f.root.find('hp-row').all({ date: 'hp-time', author: 'hp-author', commit: 'hp-hash' }[key])).toHaveLength(0);
       expect(f.root.find('hp-columns').nodes.some(node => node.props['data-column'] === key)).toBe(false);

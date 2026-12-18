@@ -22,6 +22,10 @@ mod history;
 mod object_batch;
 #[path = "queries.rs"]
 mod queries;
+#[cfg(test)]
+pub(crate) use history::{history_page, validate_history_query};
+#[cfg(test)]
+pub(crate) use queries::{assemble_snapshot, check_snapshot_index};
 
 use super::{parse, GitService};
 use crate::error::{AppError, Result};
@@ -923,11 +927,7 @@ impl GitService {
         query: &DiffQuery,
     ) -> Result<Vec<String>> {
         validate_path(&query.path)?;
-        let target = if query.staged == Some(true) {
-            "INDEX"
-        } else {
-            &query.target
-        };
+        let target = query.comparison_target();
         let comparison = self
             .comparison(repo, &query.request_id, query.base.as_deref(), target)
             .await?;
@@ -1036,11 +1036,7 @@ impl GitService {
     pub async fn diff_patch(&self, repo: &Repository, q: DiffQuery) -> Result<DiffResult> {
         let (context, encoding) = validate_diff_query(&q)?;
         let _scope = self.request_scope(&q.request_id)?;
-        let target = if q.staged == Some(true) {
-            "INDEX"
-        } else {
-            &q.target
-        };
+        let target = q.comparison_target();
         let comparison = self
             .comparison(repo, &q.request_id, q.base.as_deref(), target)
             .await?;
@@ -1104,36 +1100,25 @@ impl GitService {
             return Err(argument("Content side must be old or new"));
         }
         let _scope = self.request_scope(&q.request_id)?;
-        let target = if q.staged == Some(true) {
-            "INDEX"
-        } else {
-            &q.target
-        };
+        let target = q.comparison_target();
         let comparison = self
             .comparison(repo, &q.request_id, q.base.as_deref(), target)
             .await?;
         let (selected, path) = if side == "old" {
-            (&comparison.base, q.old_path.as_deref().unwrap_or(&q.path))
+            (&comparison.base, q.base_path())
         } else {
             (&comparison.target, q.path.as_str())
         };
         let content = self
             .read_content(repo, &q.request_id, selected, path)
             .await?;
-        let mut binary = content.binary;
-        let text = decode_content(content.bytes.as_deref(), encoding, &mut binary);
-        let (old_content, new_content) = if side == "old" {
-            (if binary { None } else { text }, None)
-        } else {
-            (None, if binary { None } else { text })
-        };
-        Ok(DiffResult {
-            patch: String::new(),
-            binary,
-            truncated: content.truncated,
-            old_content,
-            new_content,
-        })
+        Ok(side_result(
+            side,
+            content.bytes.as_deref(),
+            content.binary,
+            content.truncated,
+            encoding,
+        ))
     }
 
     /// Legacy full-result API, including external diff snapshots. Keep its 2 MiB
@@ -1141,15 +1126,11 @@ impl GitService {
     pub async fn diff(&self, repo: &Repository, q: DiffQuery) -> Result<DiffResult> {
         let (context, encoding) = validate_diff_query(&q)?;
         let _scope = self.request_scope(&q.request_id)?;
-        let target = if q.staged == Some(true) {
-            "INDEX"
-        } else {
-            &q.target
-        };
+        let target = q.comparison_target();
         let comparison = self
             .comparison(repo, &q.request_id, q.base.as_deref(), target)
             .await?;
-        let old_path = q.old_path.as_deref().unwrap_or(&q.path);
+        let old_path = q.base_path();
         let mut contents = self
             .read_contents(
                 repo,
@@ -1580,7 +1561,21 @@ impl GitService {
     }
 }
 
-fn validate_diff_query(q: &DiffQuery) -> Result<(usize, Option<&'static Encoding>)> {
+impl DiffQuery {
+    pub(crate) fn comparison_target(&self) -> &str {
+        if self.staged == Some(true) {
+            "INDEX"
+        } else {
+            &self.target
+        }
+    }
+
+    pub(crate) fn base_path(&self) -> &str {
+        self.old_path.as_deref().unwrap_or(&self.path)
+    }
+}
+
+pub(crate) fn validate_diff_query(q: &DiffQuery) -> Result<(usize, Option<&'static Encoding>)> {
     validate_path(&q.path)?;
     if let Some(old) = &q.old_path {
         validate_path(old)?;
@@ -1592,7 +1587,29 @@ fn validate_diff_query(q: &DiffQuery) -> Result<(usize, Option<&'static Encoding
     Ok((context, content_encoding(q.encoding.as_deref())?))
 }
 
-fn limit_patch(bytes: &mut Vec<u8>, truncated: &mut bool) {
+pub(crate) fn side_result(
+    side: &str,
+    bytes: Option<&[u8]>,
+    mut binary: bool,
+    truncated: bool,
+    encoding: Option<&'static Encoding>,
+) -> DiffResult {
+    let text = decode_content(bytes, encoding, &mut binary);
+    let (old_content, new_content) = if side == "old" {
+        (if binary { None } else { text }, None)
+    } else {
+        (None, if binary { None } else { text })
+    };
+    DiffResult {
+        patch: String::new(),
+        binary,
+        truncated,
+        old_content,
+        new_content,
+    }
+}
+
+pub(crate) fn limit_patch(bytes: &mut Vec<u8>, truncated: &mut bool) {
     if bytes.len() > PATCH_LIMIT {
         bytes.truncate(PATCH_LIMIT);
         *truncated = true;
@@ -1667,7 +1684,7 @@ fn decode_bytes(bytes: &[u8], encoding: Option<&'static Encoding>) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn decode_content(
+pub(crate) fn decode_content(
     bytes: Option<&[u8]>,
     encoding: Option<&'static Encoding>,
     binary: &mut bool,

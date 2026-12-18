@@ -2,7 +2,8 @@ import { shallowReactive } from 'vue';
 import type { AppError, AppSettings, ChangedFile, Commit, CommitDetail, Host, Repository, ReviewTarget, ViewState } from '../shared/protocol';
 import { cacheableDiff, detailBytes, immutableSelection } from '../lib/diff';
 import { isImmutableOid, LruCache } from '../lib/format';
-import { Requests, type StateStore } from '../lib/state';
+import type { StateStore } from '../lib/state';
+import { Requests } from '../lib/requests';
 import {
   controllerError, controllerErrorStatus, createDiffController,
   type DiffControllerHooks, type DiffOpen, type DiffPosition, type DiffStatus, type RepositoryGeneration,
@@ -271,7 +272,11 @@ export function createHistoryController(host: Host, hooks: HistoryControllerHook
     if (!document || !validDocument(document)) return false;
     const index = document.files.findIndex(file => file.path === document.file.path), file = document.files[index + direction];
     if (!file) return false;
-    await openFile(file); if (edge) await diff.navigateChange(direction, edge); return true;
+    const opening = openFile(file), version = epoch;
+    await opening;
+    if (version !== epoch || !validDocument(document) || state.selectedPath !== file.path || !state.activeDocument) return false;
+    if (edge) await diff.navigateChange(direction, edge);
+    return version === epoch && state.selectedPath === file.path;
   }
   async function openWorking(query: WorkingDiffOpen): Promise<void> {
     cancelRestore(); state.activeDocument = null;

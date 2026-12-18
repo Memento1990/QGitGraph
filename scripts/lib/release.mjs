@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { copyFile, lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import { dirname, join, posix, resolve } from 'node:path';
-import { fingerprint, inside, readJson, regularFile, sha256, slash } from './run.mjs';
+import { fingerprint, inside, readJson, sha256 } from './run.mjs';
 
 export function safeRelative(value) {
   assert.equal(typeof value, 'string');
@@ -83,9 +83,9 @@ const desktopParityChecks = [
   'named branch scope can restrict history and restore all',
   'settings expose new defaults and preserve trust-private separation',
 ];
-export const DESKTOP_EVIDENCE_KINDS = Object.freeze(['desktop', 'vue-desktop']);
-export function requiredReleaseKinds(desktopKind = 'desktop') {
-  assert(DESKTOP_EVIDENCE_KINDS.includes(desktopKind), '--desktop-kind must be desktop or vue-desktop.');
+export const DESKTOP_EVIDENCE_KINDS = Object.freeze(['vue-desktop']);
+export function requiredReleaseKinds(desktopKind = 'vue-desktop') {
+  assert(DESKTOP_EVIDENCE_KINDS.includes(desktopKind), '--desktop-kind must be vue-desktop.');
   return ['frontend', 'rust-unit', 'rust-integration', desktopKind, 'installer', 'resources'];
 }
 export const VUE_DESKTOP_FULL_REQUIRED = Object.freeze([
@@ -190,7 +190,14 @@ export function summarizeReport(report, expectedKind = report?.kind ?? 'frontend
   return { kind: report.kind, status: report.status, passed: report.counts?.passed ?? passed, blocked: blockedResults.length, startedAt: report.startedAt, finishedAt: report.finishedAt, binarySha256: report.binary?.sha256 ?? null,
     ...(expectedKind === 'vue-desktop' ? { suite: report.suite, source: report.source, requiredScenarios: VUE_DESKTOP_FULL_REQUIRED.length } : {}) };
 }
+const runIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 export function validateReleaseReport(report, kind, { binary, installer, binaryModifiedAt } = {}) {
+  // The sandbox checks and strips its envelope before evaluating diagnostics. Historical raw reports have no stamp.
+  if (report?.validation !== undefined) {
+    const stamp = report.validation;
+    assert(stamp?.mode === 'release' && stamp.scope === 'final' && typeof stamp.runId === 'string' && runIdPattern.test(stamp.runId)
+      && (report.runId === undefined || report.runId === stamp.runId), 'Expected a final run, not diagnostic evidence.');
+  }
   const summary = summarizeReport(report, kind);
   if (['desktop', 'vue-desktop', 'installer', 'resources'].includes(kind)) {
     assert(binary?.sha256, 'Actual release binary SHA-256 is required.');
@@ -206,27 +213,48 @@ export function validateReleaseReport(report, kind, { binary, installer, binaryM
   }
   return summary;
 }
-export async function validateReleaseEvidenceIndex(index, { reportsRoot, binary, installer, binaryModifiedAt, desktopKind = 'desktop' } = {}) {
-  assert.equal(index.schemaVersion, 1, 'Unsupported test evidence index schema.');
-  assert(Array.isArray(index.reports), 'Evidence index must contain reports[].');
-  const requiredKinds = new Set(requiredReleaseKinds(desktopKind)); const summaries = [];
-  for (const entry of index.reports) {
-    assert(requiredKinds.has(entry.kind), `Unknown or duplicate evidence kind: ${entry.kind}`); requiredKinds.delete(entry.kind);
-    assert(typeof entry.path === 'string' && entry.path && /^[a-f0-9]{64}$/.test(entry.sha256), 'Every evidence report requires a recorded SHA-256.');
-    const file = resolve(reportsRoot, entry.path); await regularFile(file); const bytes = await readFile(file);
-    assert.equal(sha256(bytes), entry.sha256, `Evidence report changed: ${entry.kind}`);
-    const report = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
-    const summary = validateReleaseReport(report, entry.kind, { binary, installer, binaryModifiedAt });
-    if (['rust-unit', 'rust-integration'].includes(entry.kind)) {
-      assert(report.log?.path && /^[a-f0-9]{64}$/.test(report.log.sha256), `${entry.kind} requires the actual command log hash, not only a count.`);
-      const logFile = resolve(dirname(file), report.log.path); await regularFile(logFile); const log = await readFile(logFile);
-      assert.equal(sha256(log), report.log.sha256, `${entry.kind} log hash mismatch.`);
-      assert.equal(summary.passed, validateRustEvidence(report, log.toString('utf8')), `${entry.kind} count differs from actual log.`);
-    }
-    summaries.push({ reportSha256: entry.sha256, reportBytes: bytes.length, ...summary });
-  }
-  assert.equal(requiredKinds.size, 0, `Required actual reports missing: ${[...requiredKinds].join(', ')}`);
-  return summaries;
+// Unlike historical single-report checks, release staging always requires the exact receipt's stamp.
+export function validateFinalReport(report, kind, context) {
+  assert.deepEqual(report.validation, { mode: 'release', scope: 'final', runId: context.runId }, 'Expected evidence from the same final run.');
+  if (kind !== 'resources') return validateReleaseReport(report, kind, context);
+  // verifiedRun has recomputed the benchmark verdict. Summarize its measured candidate windows, not a synthetic resources test.
+  assert(report.schemaVersion === 1 && report.kind === 'benchmark-release' && report.status === 'passed' && report.integrity === 'passed');
+  assert.equal(report.binary.sha256, context.binary.sha256);
+  const { start, finish } = runTimes(report, 'Benchmark');
+  assert(start >= context.binaryModifiedAt - 1000, 'Benchmark predates the supplied binary.');
+  assert(report.rounds.length > 0);
+  const resources = report.rounds.map(({ resources }) => {
+    const { count, windowMs } = resources.binary.idle;
+    assert(Number.isSafeInteger(count) && count >= 2 && Number.isFinite(windowMs) && windowMs >= 60000 && windowMs <= finish - start, 'Invalid idle CPU snapshot window.');
+    return { sampleCount: count, idleWindowMs: windowMs };
+  });
+  return { kind: report.kind, status: report.status, startedAt: report.startedAt, finishedAt: report.finishedAt, binarySha256: report.binary.sha256, resources };
+}
+export function assertReleaseSource(files, archive) {
+  const accepted = files.map(({ name: path, bytes, sha256 }) => ({ path, bytes, sha256 })).sort((a, b) => a.path.localeCompare(b.path, 'en'));
+  assert.deepEqual(archive, accepted, 'Source archive differs from the final sandbox input.');
+}
+export async function validateReleaseEvidenceIndex(index, { binary, installer, binaryModifiedAt, desktopKind, version } = {}) {
+  const kinds = requiredReleaseKinds(desktopKind);
+  assert(index?.schemaVersion === 2 && Object.keys(index).length === 3 && typeof index.runId === 'string' && runIdPattern.test(index.runId)
+    && typeof index.receiptSha256 === 'string' && /^[a-f0-9]{64}$/.test(index.receiptSha256), 'Expected one pinned final sandbox receipt, not individual report paths.');
+  // Recheck the complete fixed output set, including logs and UX frames, both when indexing and when staging.
+  const { verifiedRun } = await import('../retention.mjs');
+  const { receipt, reports, files } = await verifiedRun(index.runId, index.receiptSha256);
+  assert.equal(receipt.binary, binary.sha256, 'Receipt is for another application build.');
+  assert.equal(receipt.installer, installer.sha256, 'Receipt is for another installer artifact.');
+  const get = name => JSON.parse(reports.get(name).toString('utf8').replace(/^\uFEFF/, ''));
+  const build = get('release-build.json');
+  assert.equal(build.binary.bytes, binary.bytes);
+  if (version !== undefined) assert.equal(build.binary.version, version, 'Release version differs from the tested build.');
+  assert.equal(get('installation-report.json').installer.bytes, installer.bytes);
+  const names = { 'vue-desktop': 'graph-report.json', installer: 'installation-report.json', resources: 'performance-report.json' };
+  const summaries = kinds.map(kind => {
+    const name = names[kind] ?? `${kind}.json`, bytes = reports.get(name);
+    const summary = validateFinalReport(get(name), kind, { binary, installer, binaryModifiedAt, runId: index.runId });
+    return { reportSha256: sha256(bytes), reportBytes: bytes.length, ...summary };
+  });
+  return { summaries, files };
 }
 export const RUST_INTEGRATION_TARGETS = Object.freeze([
   'integration', 'operations_extra', 'history_parity', 'action_parity', 'host_parity',

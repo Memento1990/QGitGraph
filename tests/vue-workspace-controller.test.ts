@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DesktopHost } from '../src/host';
 import { effectScope, isProxy, watchEffect } from 'vue';
 import { createWorkspaceController, type WorkspaceController } from '../src/controllers/workspace';
 import {
@@ -6,7 +7,9 @@ import {
   type PersistedState, type Repository, type RepositoryCandidate, type RepositoryDiscovery, type RepositorySnapshot,
 } from '../src/shared/protocol';
 
-// Opaque, controlled data only: no DesktopHost, filesystem, Git process or private repository is used.
+// DesktopHost transport is intercepted at the module boundary. No native events or real requests.
+const nativeInvoke = vi.hoisted(() => vi.fn());
+vi.mock('@tauri-apps/api/core', () => ({ invoke: nativeInvoke }));
 const ROOT = 'D:/WorkspaceControllerFixtures';
 const A = `${ROOT}/a`, B = `${ROOT}/b`;
 const oid = (letter: string): string => letter.repeat(40);
@@ -433,5 +436,128 @@ describe('watcher, trust and action integration', () => {
     methods.cancel.mockRejectedValueOnce({ code: 'CANCEL_FAILED', message: 'Cancel transport failed.' });
     await c.cancel('history'); await settle(); expect(c.error.value?.code).toBe('CANCEL_FAILED');
     waiting.resolve({ commits: [], hasMore: false }); await opening;
+  });
+});
+
+describe('activation and read ownership', () => {
+  it('leaves the last readable query ready after a failed replacement and ignores the obsolete cancel error', async () => {
+    const { controller: c, methods } = fixture(); await c.openRepository(A); c.select(oid('a'));
+    methods.openRepository.mockRejectedValueOnce(new Error('Invalid replacement'));
+    expect(await c.openRepository(B)).toBe(false);
+    expect(c.repo.current?.path).toBe(A); expect(c.history.ready).toBe(true); expect(c.history.selected).toBe(oid('a'));
+    const slow = deferred<HistoryPage>(), cancel = deferred<void>();
+    methods.history.mockReturnValueOnce(slow.promise); methods.cancel.mockReturnValueOnce(cancel.promise);
+    const old = c.setQuery({ queryMode: 'search', search: 'obsolete' });
+    await c.openRepository(B); await c.openRepository(A);
+    cancel.reject(new Error('Obsolete transport')); slow.reject(new Error('Obsolete read'));
+    expect(await old).toBe(false); expect(c.error.value).toBeNull(); expect(c.history.ready).toBe(true);
+  });
+  it('invalidates a pre-revocation snapshot even after the same repository is reauthorized', async () => {
+    const { controller: c } = fixture(); await c.openRepository(A); await c.setTrust(true);
+    const generation = c.repo.generation, obsolete = c.repo.snapshot!;
+    await c.setTrust(false); await c.setTrust(true);
+    expect(c.applySnapshot(obsolete, generation)).toBe(false);
+    expect(await c.refreshAfterAction(obsolete.repository.id, generation)).toBe(false);
+  });
+  it('does not clear the active repository when cancelling a pending replacement', async () => {
+    const { controller: c, methods } = fixture(); await c.openRepository(A);
+    const opening = deferred<Repository>(); methods.openRepository.mockReturnValueOnce(opening.promise);
+    const pending = c.openRepository(B); await c.cancel('open');
+    expect(c.repo.current?.path).toBe(A); expect(c.busy.value).toBe(false); expect(methods.deactivateRepository).not.toHaveBeenCalled();
+    opening.reject(new Error('late failure')); expect(await pending).toBe(false); expect(c.error.value).toBeNull();
+  });
+});
+
+describe('migrated directory, refresh and footer contracts', () => {
+  it('does not fan out activation, trust or recents when discovery fails or is cancelled', async () => {
+    const { controller: c, methods } = fixture(); await c.openDirectory(ROOT); await c.selectRepository(candidate(A));
+    const previous = c.directory.discovery, scope = c.directory.scope, recent = c.recent.value;
+    methods.discoverRepositories.mockRejectedValueOnce(new Error('partial discovery failure'));
+    expect(await c.openDirectory(ROOT + '/other')).toBe(false);
+    const scan = deferred<RepositoryDiscovery>(); methods.discoverRepositories.mockReturnValueOnce(scan.promise);
+    const rescan = c.openDirectory(ROOT); await c.cancel('directory'); scan.resolve(discovery([B]));
+    expect(await rescan).toBe(false); expect(c.directory.discovery).toBe(previous); expect(c.directory.scope).toBe(scope);
+    expect(c.repo.current?.path).toBe(A); expect(c.recent.value).toEqual(recent);
+    expect(methods.openRepository).toHaveBeenCalledOnce(); expect(methods.trustRepository).not.toHaveBeenCalled();
+  });
+  it('does not block B on an obsolete A refresh or let stale cleanup touch the later pass', async () => {
+    const { controller: c, methods } = fixture(); await c.openRepository(A);
+    const old = deferred<RepositorySnapshot>(), latest = deferred<RepositorySnapshot>();
+    methods.snapshot.mockReturnValueOnce(old.promise); const a = c.refresh(); await settle();
+    await c.openRepository(B); methods.snapshot.mockReturnValueOnce(latest.promise); const b = c.refresh(); await settle();
+    expect(c.repo.refreshing).toBe(true); old.reject(new Error('late A')); expect(await a).toBe(false);
+    expect(c.repo.refreshing).toBe(true); expect(c.error.value).toBeNull();
+    latest.resolve(snapshot(repository(B))); expect(await b).toBe(true); expect(c.busy.value).toBe(false);
+  });
+  it('retains authoritative snapshot refs and memoized graph/counts across selections and recomputes same-length replacements', async () => {
+    const { controller: c, methods } = fixture(); const gate = deferred<HistoryPage>(); methods.history.mockReturnValueOnce(gate.promise);
+    const opening = c.openRepository(A); await settle(); gate.resolve({ commits: [commit()], hasMore: false }); await opening;
+    expect(c.history.commits[0].refs).toEqual(c.refs.value);
+    const generation = c.repo.generation;
+    c.applySnapshot(snapshot(repository(A,true), [changed('mixed', { staged: true })]), generation);
+    const rows = c.graphRows.value, counts = c.counts.value; c.select(oid('a')); c.setActionBusy(true); c.setActionBusy(false);
+    expect(c.graphRows.value).toBe(rows); expect(c.counts.value).toBe(counts); expect(counts?.staged).toBe(1);
+    c.applySnapshot(snapshot(repository(A,true), [changed('other')]), generation);
+    expect(c.counts.value).not.toBe(counts); expect(c.counts.value?.staged).toBe(0);
+    expect(c.status.value.tracking.ahead).toBeNull(); expect(c.status.value.tracking.behind).toBeNull();
+  });
+});
+
+describe('directory and refresh intent across asynchronous boundaries', () => {
+  it('sends scope and unique IDs through DesktopHost and waits for deactivation before the next open', async () => {
+    const closing = deferred<void>(), started = deferred<void>(), slow = deferred<HistoryPage>(), reading = deferred<void>();
+    nativeInvoke.mockImplementation(async (name: string, args: Record<string, any>) => {
+      switch (name) {
+        case 'discover_repositories': return discovery([A, B]);
+        case 'open_repository': return repository(args.path);
+        case 'deactivate_repository': started.resolve(); return closing.promise;
+        case 'get_snapshot': return snapshot(repository(args.repoId === repository(A).id ? A : B));
+        case 'get_submodules': return [];
+        case 'get_history': if (args.query.repoId === repository(A).id) { reading.resolve(); return slow.promise; } return { commits: [commit(oid('b'))], hasMore: false };
+        case 'cancel_request': case 'save_state': return;
+        default: throw Error('Unexpected fixture command ' + name);
+      }
+    });
+    const c = createWorkspaceController(new DesktopHost()); controllers.push(c);
+    const calls = (command: string) => nativeInvoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+    await c.openDirectory(ROOT, 2); const first = c.selectRepository(candidate(A)); await reading.promise;
+    expect(calls('discover_repositories')[0]).toMatchObject({ path: ROOT, depth: 2 });
+    const ids = [calls('discover_repositories')[0], calls('open_repository')[0], calls('get_snapshot')[0], calls('get_history')[0].query].map(item => item.requestId);
+    expect(ids.every(id => typeof id === 'string' && id.length)).toBe(true); expect(new Set(ids).size).toBe(4);
+    const close = c.closeRepository(); await started.promise; const next = c.selectRepository(candidate(B)); await settle();
+    expect(calls('open_repository')).toHaveLength(1); expect(calls('cancel_request')).toContainEqual({ requestId: ids[3] });
+    closing.resolve(); slow.resolve({ commits: [commit()], hasMore: false }); await Promise.all([close, first, next]);
+    expect(calls('open_repository').map(({ path, scopeRoot }) => [path, scopeRoot])).toEqual([[A, ROOT], [B, ROOT]]);
+    expect(c.repo.current?.path).toBe(B); expect(c.history.commits[0].oid).toBe(oid('b'));
+  });
+
+  it('keeps scope and active selection through failed scans and ignores a late sole candidate after a direct open', async () => {
+    const { controller: c, methods } = fixture(); await c.openDirectory(ROOT, 1); await c.selectRepository(candidate(A));
+    c.setDirectoryPreferences({ width: 415, collapsed: true }); await c.openDirectory(ROOT, 3);
+    const scope = c.directory.scope; expect(scope).toMatchObject({ width: 415, collapsed: true, depth: 3 });
+    methods.discoverRepositories.mockRejectedValueOnce(new Error('unreadable')); expect(await c.openDirectory(ROOT, 4)).toBe(false);
+    expect(c.directory.scope).toBe(scope); expect(c.repo.current?.path).toBe(A);
+    const pending = deferred<RepositoryDiscovery>(); methods.discoverRepositories.mockReturnValueOnce(pending.promise);
+    const scan = c.openDirectory(ROOT, 5); await c.openRepository(B); pending.resolve(discovery([A])); expect(await scan).toBe(false);
+    expect(c.repo.current?.path).toBe(B); expect(c.directory.scope).toBeNull(); expect(methods.openRepository.mock.calls.map(([path]) => path)).toEqual([A, B]);
+  });
+
+  it('does not reopen remembered A after a newer B selection during queued rescans', async () => {
+    const { controller: c, methods } = fixture(); await c.openDirectory(ROOT); await c.selectRepository(candidate(A));
+    const pending = deferred<RepositoryDiscovery>(); methods.discoverRepositories.mockReturnValueOnce(pending.promise);
+    const first = c.openDirectory(ROOT, 1), second = c.openDirectory(ROOT, 2), last = c.openDirectory(ROOT, 3);
+    await c.selectRepository(candidate(B)); pending.resolve(discovery([A])); await Promise.all([first, second, last]);
+    expect(methods.discoverRepositories.mock.calls.map(([, depth]) => depth).slice(1)).toEqual([1, 3]);
+    expect(c.repo.current?.path).toBe(B); expect(methods.openRepository).toHaveBeenCalledTimes(2);
+  });
+
+  it('publishes explicit refresh history ahead of slow unchanged metadata, preserving newer selection', async () => {
+    const { controller: c, methods } = fixture(); await c.openRepository(A);
+    const metadata = deferred<RepositorySnapshot>(), page = deferred<HistoryPage>();
+    methods.snapshot.mockReturnValueOnce(metadata.promise); methods.history.mockReturnValueOnce(page.promise);
+    const refreshing = c.refresh(); await settle(); expect(c.history.commits[0].oid).toBe(oid('a'));
+    page.resolve({ commits: [commit(oid('c')), commit()], hasMore: false }); await settle();
+    expect(c.history.commits[0].oid).toBe(oid('c')); expect(c.repo.refreshing).toBe(true); c.select(oid('c'));
+    metadata.resolve(snapshot()); await refreshing; expect(c.history.selected).toBe(oid('c')); expect(methods.history).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { ChevronRight, MoreHorizontal } from 'lucide-vue-next';
 import {
@@ -63,19 +65,19 @@ const destructive = (kind: NavigationActionKind) => ['branch-delete', 'remote-br
   <DropdownMenu :open="opened" @update:open="setOpen">
     <DropdownMenuTrigger as-child :disabled="busy || !repoPath">
       <slot>
-        <button type="button" class="repository-menu-trigger" :title="moreLabel" :aria-label="moreLabel" :disabled="busy || !repoPath">
+        <Button type="button" class="repository-menu-trigger" :title="moreLabel" :aria-label="moreLabel" :disabled="busy || !repoPath">
           <MoreHorizontal :size="14" aria-hidden="true" />
-        </button>
+        </Button>
       </slot>
     </DropdownMenuTrigger>
     <DropdownMenuContent class="repository-menu" align="end" :side-offset="5" :aria-label="moreLabel" :data-repo-path="target?.repoPath">
       <DropdownMenuLabel class="menu-heading">
         <strong :title="repoPath">{{ repoName }}</strong>
         <span class="menu-counts">
-          <span :title="`${text('staged')}: ${navigationCountLabel(staged, locale)}`" :aria-label="`${text('staged')}: ${navigationCountLabel(staged, locale)}`">{{ text('staged') }} {{ navigationCount(staged) }}</span>
-          <span :title="`${text('unstaged')}: ${navigationCountLabel(unstaged, locale)}`" :aria-label="`${text('unstaged')}: ${navigationCountLabel(unstaged, locale)}`">{{ text('unstaged') }} {{ navigationCount(unstaged) }}</span>
+          <Badge :title="`${text('staged')}: ${navigationCountLabel(staged, locale)}`" :aria-label="`${text('staged')}: ${navigationCountLabel(staged, locale)}`">{{ text('staged') }} {{ navigationCount(staged) }}</Badge>
+          <Badge :title="`${text('unstaged')}: ${navigationCountLabel(unstaged, locale)}`" :aria-label="`${text('unstaged')}: ${navigationCountLabel(unstaged, locale)}`">{{ text('unstaged') }} {{ navigationCount(unstaged) }}</Badge>
         </span>
-        <span v-if="trusted === false" class="menu-trust">{{ text('untrusted') }}</span>
+        <Badge v-if="trusted === false" class="menu-trust">{{ text('untrusted') }}</Badge>
       </DropdownMenuLabel>
       <DropdownMenuSeparator class="menu-separator" />
       <DropdownMenuSub v-for="group in menuGroups" :key="group.key">

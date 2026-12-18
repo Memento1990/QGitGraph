@@ -3,7 +3,7 @@ import type { Commit, DiffQuery, GitRef } from '../src/shared/protocol';
 import { cacheableDiff, diffCacheKey, immutableSelection } from '../src/lib/diff';
 import { CommitGraph, projectHistory, workingGraphNode } from '../src/lib/graph';
 import { commitDate, formatDate, isImmutableOid, LruCache, matchingRefs, matchesCommit, scopeLabel } from '../src/lib/format';
-import { branchNeighbours, matchesShortcut, RowLayout } from '../src/ui/navigation';
+import { branchNeighbours, matchesShortcut, RowLayout } from '../src/lib/navigation';
 
 const oid = (character: string): string => character.repeat(40);
 const commit = (id: string, parents: string[] = [], extra: Partial<Commit> = {}): Commit => ({ oid: id, parents, subject: id, author: 'Author', email: 'author@example.test', authoredAt: 1, committedAt: 2, refs: [], ...extra });

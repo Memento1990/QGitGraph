@@ -180,31 +180,50 @@ fn source_name(item: &GitRef) -> Option<&str> {
     }
 }
 
+pub(crate) fn validate_history_query(q: &HistoryQuery) -> Result<(&'static str, &str, &str)> {
+    if q.limit == 0 || q.limit > 1000 || q.offset > SCAN_LIMIT {
+        return Err(argument(
+            "History limit must be 1..1000 and offset at most 100000",
+        ));
+    }
+    let order = match q.order.as_deref().unwrap_or("topo") {
+        "topo" => "--topo-order",
+        "date" => "--date-order",
+        "author-date" => "--author-date-order",
+        _ => return Err(argument("Unknown history ordering")),
+    };
+    let mode = q.search_mode.as_deref().unwrap_or("all");
+    if !matches!(
+        mode,
+        "all" | "message" | "author" | "hash" | "date" | "refs"
+    ) {
+        return Err(argument("Unknown history search mode"));
+    }
+    let search = q.search.as_deref().unwrap_or("").trim();
+    if search.len() > 1024 || search.contains('\0') {
+        return Err(argument("Search is too long or contains NUL"));
+    }
+    Ok((order, mode, search))
+}
+
+pub(crate) fn history_page(
+    mut matched: Vec<crate::model::Commit>,
+    limit: usize,
+    visible_refs: &[GitRef],
+) -> HistoryPage {
+    let has_more = matched.len() > limit;
+    matched.truncate(limit);
+    attach_refs(&mut matched, visible_refs);
+    HistoryPage {
+        commits: matched,
+        has_more,
+    }
+}
+
 impl GitService {
     pub async fn history(&self, repo: &Repository, q: HistoryQuery) -> Result<HistoryPage> {
         self.check_request(&q.request_id)?;
-        if q.limit == 0 || q.limit > 1000 || q.offset > SCAN_LIMIT {
-            return Err(argument(
-                "History limit must be 1..1000 and offset at most 100000",
-            ));
-        }
-        let order = match q.order.as_deref().unwrap_or("topo") {
-            "topo" => "--topo-order",
-            "date" => "--date-order",
-            "author-date" => "--author-date-order",
-            _ => return Err(argument("Unknown history ordering")),
-        };
-        let mode = q.search_mode.as_deref().unwrap_or("all");
-        if !matches!(
-            mode,
-            "all" | "message" | "author" | "hash" | "date" | "refs"
-        ) {
-            return Err(argument("Unknown history search mode"));
-        }
-        let search = q.search.as_deref().unwrap_or("").trim();
-        if search.len() > 1024 || search.contains('\0') {
-            return Err(argument("Search is too long or contains NUL"));
-        }
+        let (order, mode, search) = validate_history_query(&q)?;
         let date = if mode == "date" && !search.is_empty() {
             Some(DateRange::parse(search)?)
         } else {
@@ -504,13 +523,7 @@ impl GitService {
             }
         }
         self.check_request(&q.request_id)?;
-        let has_more = matched.len() > q.limit;
-        matched.truncate(q.limit);
-        attach_refs(&mut matched, &visible_refs);
-        Ok(HistoryPage {
-            commits: matched,
-            has_more,
-        })
+        Ok(history_page(matched, q.limit, &visible_refs))
     }
 
     async fn history_selection(

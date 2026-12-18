@@ -1,29 +1,26 @@
 <!-- 来源：shadcn-vue，MIT；本地可编辑组件。 -->
 <script setup lang="ts">
-import type { HTMLAttributes } from "vue"
-import { useVModel } from "@vueuse/core"
-import { cn } from "@/lib/utils"
+import { ref } from 'vue';
 
-const props = defineProps<{
-  class?: HTMLAttributes["class"]
-  defaultValue?: string | number
-  modelValue?: string | number
-}>()
-
-const emits = defineEmits<{
-  (e: "update:modelValue", payload: string | number): void
-}>()
-
-const modelValue = useVModel(props, "modelValue", emits, {
-  passive: true,
-  defaultValue: props.defaultValue,
-})
+const props = defineProps<{ modelValue?: string | number; value?: string | number; defaultValue?: string | number }>();
+const emit = defineEmits<{ 'update:modelValue': [value: string | number] }>();
+const element = ref<HTMLTextAreaElement>();
+const draft = ref(props.defaultValue);
+function update(event: Event) {
+  const input = event.target as HTMLTextAreaElement;
+  if (composing) return;
+  draft.value = input.value;
+  emit('update:modelValue', input.value);
+}
+let composing = false;
+function commit(event: Event) {
+  if (!composing) return;
+  composing = false; update(event);
+}
+defineExpose({ focus: (options?: FocusOptions) => element.value?.focus(options), select: () => element.value?.select() });
 </script>
 
 <template>
-  <textarea
-    v-model="modelValue"
-    data-slot="textarea"
-    :class="cn('border-input placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive dark:bg-input/30 flex field-sizing-content min-h-16 w-full rounded-md border bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none focus-visible:ring-3 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm', props.class)"
-  />
+  <textarea ref="element" data-slot="textarea" :value="modelValue ?? value ?? draft"
+    @input="update" @compositionstart="composing = true" @compositionend="commit" @change="commit" />
 </template>

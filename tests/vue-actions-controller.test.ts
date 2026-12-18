@@ -8,12 +8,14 @@ import ActionDialog from '../src/components/ActionDialog.vue';
 
 // Only the browser portal/focus primitive is replaced; controller and Vue SFC rendering are real.
 // This suite does not claim browser focus or native Git integration coverage.
-vi.mock('reka-ui', async () => {
+vi.mock('reka-ui', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
   const { defineComponent, h } = await import('vue');
   const primitive = (tag: string) => defineComponent({ inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(tag, attrs, slots.default?.()) });
   return {
-    DialogRoot: defineComponent({ props: { open: Boolean }, setup: (props, { slots }) => () => props.open ? slots.default?.() : null }),
-    DialogPortal: defineComponent({ setup: (_, { slots }) => () => slots.default?.() }),
+    ...actual,
+    DialogRoot: defineComponent({ inheritAttrs: false, props: { open: Boolean }, setup: (props, { slots }) => () => props.open ? slots.default?.() : null }),
+    DialogPortal: defineComponent({ inheritAttrs: false, props: ['forceMount'], setup: (_, { slots }) => () => slots.default?.() }),
     DialogContent: primitive('section'), DialogOverlay: primitive('aside'), DialogTitle: primitive('h2'), DialogDescription: primitive('p'),
   };
 });
@@ -397,4 +399,41 @@ describe('real clean preview, external sessions and failure refresh', () => {
     expect(resolveText(actions.title)).toBe('创建分支');
     expect(resolveText(actions.fields[0].label)).toBe('新分支名称');
   });
+});
+
+describe('migrated action binding and cancellation boundaries', () => {
+  it('never upgrades an unbound item when a repository appears', async () => {
+    const { deps, host } = fixture(), getRepository = vi.fn(deps.getRepository).mockReturnValueOnce(null);
+    const actions = createActionsController({ ...deps, getRepository });
+    const item = actions.bind('commit'); expect(await item.open()).toBe(false);
+    expect(actions.state.open).toBe(false); expect(host.action).not.toHaveBeenCalled();
+  });
+  it.each([true, false])('discards a stale terminal completion (failed: %s)', async failed => {
+    const { actions, host, roundTrip, callbacks } = fixture(); await actions.open('commit');
+    const terminal = deferred<void>(); host.openTerminal.mockReturnValueOnce(terminal.promise);
+    const pending = actions.openTerminal(); roundTrip();
+    if (failed) terminal.reject(new Error('obsolete terminal')); else terminal.resolve(undefined);
+    await pending; expect(actions.state.notice).toBeNull(); expect(actions.state.busy).toBe(false);
+    expect(callbacks.onError).not.toHaveBeenCalled(); expect(callbacks.onResult).not.toHaveBeenCalled();
+  });
+  it('cancels superseded target inspection and ignores its delayed error and cleanup', async () => {
+    const { actions, host } = fixture(); const old = deferred<CommitDetail>(), latest = deferred<CommitDetail>();
+    host.commitDetail.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+    const opening = actions.open('revert', { target: 'a'.repeat(40) }); const id = host.commitDetail.mock.calls[0][2];
+    const update = actions.setValue('target', 'b'.repeat(40)); expect(host.cancel).toHaveBeenCalledWith(id);
+    old.reject(new Error('stale inspection')); await opening; expect(actions.state.inspecting).toBe(true); expect(actions.state.error).toBeNull();
+    latest.resolve(detail('b'.repeat(40))); await update; expect(actions.state.inspectedTarget).toBe('b'.repeat(40));
+    expect(actions.state.inspecting).toBe(false); expect(host.action).not.toHaveBeenCalled();
+  });
+});
+
+it('never confirms a stale clean preview or launches the retained terminal after A-B-A', async () => {
+  const { actions, host, roundTrip, callbacks } = fixture({ nativeCleanPreview: true });
+  const pending = deferred<ActionResult>(), previewResult = host.action.getMockImplementation()!;
+  host.action.mockReturnValueOnce(pending.promise);
+  await actions.open('clean'); const preview = actions.submit(); await settle(); expect(host.action).toHaveBeenCalledOnce();
+  roundTrip(); pending.resolve(await previewResult(host.action.mock.calls[0][0]));
+  expect(await preview).toBe(false); expect(actions.state.confirmation).toBeNull(); expect(actions.state.cleanPreview).toBeNull();
+  expect(host.action).toHaveBeenCalledOnce(); expect(callbacks.onResult).not.toHaveBeenCalled(); actions.close();
+  await actions.open('commit'); roundTrip(); await actions.openTerminal(); expect(host.openTerminal).not.toHaveBeenCalled();
 });

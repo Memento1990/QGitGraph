@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Notice } from '@/components/ui/feedback';
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue';
 import { ArrowLeft, Check, GitBranch, Globe, Search, Tag, X } from 'lucide-vue-next';
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import type { GitRef } from '@/shared/protocol';
 import {
   branchPickerGroups, createNavigationSession, localBranchNameProblem, navigationCheckout, navigationText,
@@ -20,8 +23,8 @@ const emit = defineEmits<{ checkout: [checkout: NavigationCheckout]; 'update:ope
 const locale = useNavigationLocale();
 const text = (key: Parameters<typeof navigationText>[0]) => navigationText(key, locale.value);
 const query = ref('');
-const searchInput = ref<HTMLInputElement>();
-const nameInput = ref<HTMLInputElement>();
+const searchInput = ref<InstanceType<typeof Input>>();
+const nameInput = ref<InstanceType<typeof Input>>();
 const remoteRef = shallowRef<GitRef | null>(null);
 const localName = ref('');
 const submitted = ref(false);
@@ -41,7 +44,7 @@ watch(() => [props.open, props.repo?.path, props.generation, props.busy] as cons
     target.value = sessions.open(path, generation);
     query.value = ''; remoteRef.value = null; localName.value = ''; submitted.value = false;
   }
-}, { immediate: true, flush: 'sync' });
+}, { immediate: true });
 onBeforeUnmount(() => sessions.close());
 const visible = computed(() => props.open && target.value !== null);
 // Every row captures its opening session, so a late click cannot use the latest target by accident.
@@ -83,28 +86,26 @@ function focusSearch(event: Event) { event.preventDefault(); void nextTick(() =>
 </script>
 
 <template>
-  <DialogRoot :open="visible" @update:open="value => { if (!value) close() }">
-    <DialogPortal :force-mount="visible">
-      <DialogOverlay class="branch-overlay" />
-      <DialogContent class="branch-picker" :data-repo-path="target?.repoPath" @open-auto-focus="focusSearch">
+  <Dialog :open="visible" @update:open="value => { if (!value) close() }">
+    <DialogContent :portal-force-mount="visible" overlay-class="branch-overlay" class="branch-picker" :data-repo-path="target?.repoPath" @open-auto-focus="focusSearch">
         <header class="picker-header">
           <GitBranch :size="17" aria-hidden="true" />
           <div class="picker-heading">
             <DialogTitle class="picker-title">{{ text('branchPicker') }}</DialogTitle>
             <span :title="repo?.path">{{ repo?.name }}</span>
           </div>
-          <button type="button" class="icon-button" :title="text('close')" :aria-label="text('close')" @click="close"><X :size="16" aria-hidden="true" /></button>
+          <Button type="button" class="icon-button" :title="text('close')" :aria-label="text('close')" @click="close"><X :size="16" aria-hidden="true" /></Button>
         </header>
         <DialogDescription class="picker-description">{{ text('branchHint') }}</DialogDescription>
         <template v-if="!remoteRef">
           <label class="picker-search">
             <Search :size="14" aria-hidden="true" />
-            <input ref="searchInput" v-model="query" type="search" :aria-label="text('searchRefs')" :placeholder="text('searchRefs')" autocomplete="off" />
+            <Input ref="searchInput" v-model="query" type="search" :aria-label="text('searchRefs')" :placeholder="text('searchRefs')" autocomplete="off" />
           </label>
           <div class="picker-groups">
             <section v-for="group in groups.filter(value => value.items.length)" :key="group.kind" class="picker-group" :aria-label="groupTitle(group.kind)">
               <h3>{{ groupTitle(group.kind) }} <span>{{ group.items.length }}</span></h3>
-              <button
+              <Button
                 v-for="item in group.items" :key="item.ref.fullName" type="button" class="ref-option"
                 :data-ref="item.ref.fullName" :data-ref-kind="item.ref.kind"
                 :disabled="busy || item.ref.current" :aria-current="item.ref.current ? 'true' : undefined"
@@ -117,24 +118,23 @@ function focusSearch(event: Event) { event.preventDefault(); void nextTick(() =>
                 <span class="ref-name">{{ item.ref.name }}</span>
                 <span class="ref-meta">{{ item.ref.current ? text('currentBranch') : item.ref.kind === 'tag' ? text('detachedTag') : item.ref.oid.slice(0, 7) }}</span>
                 <Check v-if="item.ref.current" :size="13" aria-hidden="true" />
-              </button>
+              </Button>
             </section>
-            <p v-if="groups.every(group => !group.items.length)" class="picker-empty" role="status">{{ text('noRefs') }}</p>
+            <Notice as="p" v-if="groups.every(group => !group.items.length)" class="picker-empty" role="status">{{ text('noRefs') }}</Notice>
           </div>
         </template>
         <form v-else class="remote-form" novalidate @submit.prevent="submitRemote">
-          <button type="button" class="back-button" @click="back"><ArrowLeft :size="13" aria-hidden="true" />{{ text('back') }}</button>
+          <Button type="button" class="back-button" @click="back"><ArrowLeft :size="13" aria-hidden="true" />{{ text('back') }}</Button>
           <p class="remote-target"><Globe :size="14" aria-hidden="true" /><span>{{ remoteRef.fullName }}</span><code>{{ remoteRef.oid.slice(0, 7) }}</code></p>
           <label :for="fieldId">{{ text('remoteName') }}</label>
-          <input :id="fieldId" ref="nameInput" v-model="localName" name="localName" autocomplete="off" spellcheck="false" :disabled="busy" :aria-invalid="submitted && problem ? 'true' : undefined" :aria-describedby="`${fieldId}-hint${submitted && problem ? ` ${fieldId}-error` : ''}`" />
+          <Input :id="fieldId" ref="nameInput" v-model="localName" name="localName" autocomplete="off" spellcheck="false" :disabled="busy" :aria-invalid="submitted && problem ? 'true' : undefined" :aria-describedby="`${fieldId}-hint${submitted && problem ? ` ${fieldId}-error` : ''}`" />
           <p :id="`${fieldId}-hint`" class="remote-hint">{{ text('remoteHint') }}</p>
-          <p v-if="submitted && problem" :id="`${fieldId}-error`" class="name-error" role="alert">{{ text(problem) }}</p>
-          <p v-if="!remoteValid" class="name-error" role="alert">{{ text('noRefs') }}</p>
-          <footer><button type="button" class="secondary-button" @click="close">{{ text('close') }}</button><button type="submit" class="primary-button" :disabled="busy || !remoteValid">{{ text('reviewRemote') }}</button></footer>
+          <Notice as="p" v-if="submitted && problem" :id="`${fieldId}-error`" class="name-error" role="alert">{{ text(problem) }}</Notice>
+          <Notice as="p" v-if="!remoteValid" class="name-error" role="alert">{{ text('noRefs') }}</Notice>
+          <footer><Button type="button" class="secondary-button" @click="close">{{ text('close') }}</Button><Button type="submit" class="primary-button" :disabled="busy || !remoteValid">{{ text('reviewRemote') }}</Button></footer>
         </form>
       </DialogContent>
-    </DialogPortal>
-  </DialogRoot>
+  </Dialog>
 </template>
 
 <style scoped>

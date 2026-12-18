@@ -136,3 +136,38 @@ describe('historical shortcut scope', () => {
     expect(historicalDiffShortcut(event(), false)).toBeNull();
   });
 });
+
+it('a cancelled side finishing after its retry cannot report the new document as read twice', async () => {
+  const old = deferred<DiffResult>(), loaded = vi.fn(), source = host();
+  vi.mocked(source.fileContent!).mockReturnValueOnce(old.promise);
+  const controller = createDiffController(source, { onLoaded: loaded }); controller.setRepository(repo(), 1);
+  await controller.open(query()); const previous = controller.setMode('old'); controller.cancelContent();
+  await controller.ensureContent('old'); loaded.mockClear(); old.reject(new Error('late side')); await previous;
+  expect(controller.state.sides.old.status).toBe('ready'); expect(loaded).not.toHaveBeenCalled(); controller.dispose();
+});
+
+it('expands just one stable gap and retries only the failed side without losing the active change', async () => {
+  const source = host(), c = createDiffController(source); c.setRepository(repo(), 1); await c.open(query());
+  const gaps = c.state.rows.lines.filter(line => line.kind === 'gap'); expect(gaps.length).toBeGreaterThan(1);
+  const read = vi.mocked(source.fileContent!), load = read.getMockImplementation()!;
+  read.mockImplementationOnce(load).mockRejectedValueOnce(new Error('new side failed'));
+  await c.toggleGap(gaps[0].gapId!); expect(c.state.status).toBe('ready'); expect(c.state.sides.new.status).toBe('error');
+  expect(await c.navigateChange(1)).toBe(true); const active = c.state.reading.activeChange; expect(active).toBeTruthy();
+  await c.ensureContent('new'); expect(read.mock.calls.map(([, side]) => side)).toEqual(['old', 'new', 'new']);
+  expect(c.state.rows.lines.filter(line => line.kind === 'context').map(line => line.left)).toEqual(['same']);
+  expect(c.state.reading).toMatchObject({ activeChange: active, showUnchanged: false, expandedGaps: [gaps[0].gapId] });
+  await c.toggleGap(gaps[0].gapId!); expect(c.state.rows.lines.some(line => line.kind === 'context')).toBe(false);
+  expect(source.diffPatch).toHaveBeenCalledOnce(); c.dispose();
+});
+
+it('shares a pending side and reaches each cross-file boundary once, never on a working diff', async () => {
+  const pending = deferred<DiffResult>(), source = host(), move = vi.fn(async () => false);
+  const controller = createDiffController(source, { onNavigateFile: move }); controller.setRepository(repo(), 1); await controller.open(query());
+  vi.mocked(source.fileContent!).mockReturnValueOnce(pending.promise);
+  const one = controller.ensureContent('old'), two = controller.ensureContent('old'); expect(source.fileContent).toHaveBeenCalledOnce();
+  pending.resolve(result({ oldContent: 'one' })); await Promise.all([one, two]);
+  await controller.navigateChange(1); expect(move).not.toHaveBeenCalled(); await controller.navigateChange(1); await controller.navigateChange(-1);
+  expect(move.mock.calls).toEqual([[1, 'first'], [-1, 'last']]);
+  await controller.open(query({ historical: false, group: 'unstaged', target: 'WORKTREE' })); await controller.navigateChange(1); await controller.navigateFile(-1);
+  expect(move).toHaveBeenCalledTimes(2); controller.dispose();
+});

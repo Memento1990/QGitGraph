@@ -8,10 +8,10 @@ import { cn } from "@/lib/utils"
 import { Primitive } from "reka-ui"
 import { badgeVariants } from "."
 
-const props = defineProps<PrimitiveProps & {
+const props = withDefaults(defineProps<PrimitiveProps & {
   variant?: BadgeVariants["variant"]
   class?: HTMLAttributes["class"]
-}>()
+}>(), { as: "span" })
 
 const delegatedProps = reactiveOmit(props, "class")
 </script>
@@ -19,7 +19,7 @@ const delegatedProps = reactiveOmit(props, "class")
 <template>
   <Primitive
     data-slot="badge"
-    :class="cn(badgeVariants({ variant }), props.class)"
+    :class="variant ? cn(badgeVariants({ variant }), props.class) : props.class"
     v-bind="delegatedProps"
   >
     <slot />

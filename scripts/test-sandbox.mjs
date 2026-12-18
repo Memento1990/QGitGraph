@@ -1,125 +1,199 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { PROJECT, inside, samePath, sha256 } from './lib/run.mjs';
 import { assertPublicSourcePath, SOURCE_ENTRIES } from './lib/source-archive.mjs';
-import { isSandboxReport } from './lib/sandbox.mjs';
+import { comparisonInput } from './retention.mjs';
+import { plain, regular, git, workingFiles } from './lib/validation-source.mjs';
+import { validationPlan, matchesInput, validateInputFiles, logicChecks } from './lib/validation-plan.mjs';
+import { baseline, tree, checkSource } from './lib/guest-source.mjs';
+import { reportLimit, isSandboxReport, checkReportSet, verifyReports } from './lib/sandbox.mjs';
 
 const args = process.argv.slice(2);
-if (args.includes('--help')) {
-  console.log('node scripts/test-sandbox.mjs [--scripts-only]\nWindows Sandbox 离线测试；工具清单：artifacts/sandbox/tools.json。');
+if (args.length === 1 && args[0] === '--help') {
+  console.log('npm run check:diagnose -- logic|scripts|integration|desktop|ux|performance|installation [--root-cause <根因> --fix <修复>]');
+  console.log('npm run check:release 仅最终单轮完整验收。无参数和未知专项不会启动全量。');
   process.exit(0);
 }
-assert(process.platform === 'win32' && (args.length === 0 || args.length === 1 && args[0] === '--scripts-only'));
-const scriptsOnly = args.length === 1;
+const plan = validationPlan(args);
+const { scope, mode, cause } = plan;
+const scriptsOnly = scope === 'scripts';
+if (!plan.instance) {
+  for (const params of logicChecks) execFileSync(process.execPath, params, { cwd: PROJECT, stdio: 'inherit', windowsHide: true });
+  process.exit(0);
+}
+assert.equal(process.platform, 'win32');
+const { assertFinalAllowed, recordOutcome, validateCause } = await import('./lib/failure-gate.mjs');
+if (cause) validateCause(cause);
 const artifacts = join(PROJECT, 'artifacts'), base = join(artifacts, 'sandbox');
-const id = randomUUID(), run = join(base, id), input = join(run, 'input'), output = join(run, 'output');
+const id = randomUUID(), run = join(base, id), output = join(run, 'output');
 const save = (file, value) => writeFileSync(file, value, { flag: 'wx' });
-function plain(directory) {
-  assert(inside(PROJECT, directory) && samePath(realpathSync.native(directory), directory));
-  for (let p = directory; !samePath(p, PROJECT); p = dirname(p)) {
-    const stat = lstatSync(p);
-    assert(stat.isDirectory() && !stat.isSymbolicLink(), '不允许映射链接或重定向目录。');
-  }
-}
-function regular(file, maxBytes = Infinity) {
-  const stat = lstatSync(file);
-  assert(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size <= maxBytes, '只允许有界普通文件。');
-}
-const xml = text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-const mappings = [], manifest = [];
-function mapDirectory(host, folder, readOnly) {
-  plain(host);
-  mappings.push(`<MappedFolder><HostFolder>${xml(host)}</HostFolder><SandboxFolder>C:\\${folder}</SandboxFolder><ReadOnly>${readOnly}</ReadOnly></MappedFolder>`);
-}
-
-// 工具目录只读复用，不把整个项目、artifacts 或用户目录映射给来宾。
+const kits = {}, manifest = [];
+// 保留既有输入和收据协议；工具位置只传给本轮子进程，不写入公开证据。
 plain(base);
+const source = workingFiles(), sourceHash = sha256(JSON.stringify(source));
+if (scope === 'final') {
+  await assertFinalAllowed(sourceHash);
+  const proof = join(base, 'l2', sourceHash + '.json');
+  assert(lstatSync(proof, { throwIfNoEntry: false }), '当前源码尚无 L2 通过记录，请先执行 npm run check:dev');
+  plain(join(base, 'l2')); regular(proof, 1024);
+  assert.deepEqual(JSON.parse(readFileSync(proof, 'utf8')), { level: 'dev', status: 'passed', source: sourceHash });
+}
 const tools = join(base, 'tools.json');
 regular(tools, 64 * 1024);
 const required = new Set(['node.exe', 'VCRUNTIME140.dll', 'git.tar', 'deps.tar']);
-if (!scriptsOnly) for (const name of ['rust.tar', 'vc.tar', 'sdk.tar', 'registry.tar', 'MSVCP140.dll', 'VCRUNTIME140_1.dll', 'msedgedriver.exe', 'tauri-driver.exe', 'web.tar']) required.add(name);
+if (!scriptsOnly) for (const name of ['rust.tar', 'vc.tar', 'sdk.tar', 'registry.tar', 'MSVCP140.dll', 'VCRUNTIME140_1.dll']) required.add(name);
+if (!scriptsOnly && scope !== 'integration') for (const name of ['msedgedriver.exe', 'tauri-driver.exe', 'web.tar']) required.add(name);
+if (plan.install) for (const name of ['nsis.tar', 'QGitGraph_0.2.2_x64-setup.exe']) required.add(name);
 for (const { directory, files } of JSON.parse(readFileSync(tools, 'utf8'))) {
-  const host = resolve(artifacts, directory), folder = `QGKit${mappings.length}`;
+  const host = resolve(artifacts, directory), folder = `QGKit${Object.keys(kits).length}`;
   assert(inside(artifacts, host) && !samePath(base, host) && !inside(host, base) && !inside(base, host));
   const selected = Object.keys(files).filter(name => required.has(name));
   if (!selected.length) continue;
   plain(host);
-  for (const file of readdirSync(host)) { assert(file.toLowerCase() !== '.git'); regular(join(host, file)); }
+  assert.deepEqual(readdirSync(host).sort(), selected.sort(), '工具映射必须为仅含已审核输入的专用目录。');
   for (const name of selected) {
     assert(/^[a-f0-9]{64}$/.test(files[name]));
     regular(join(host, name));
+    const digest = createHash('sha256');
+    for await (const bytes of createReadStream(join(host, name))) digest.update(bytes);
+    assert.equal(digest.digest('hex'), files[name], `离线工具哈希不符：${name}`);
+    if (name.endsWith('-setup.exe')) assert.equal(files[name], 'b53d44b5e7ec18558b9fda58ae66fcc030159ad787c16f86a896f656c5ef4ff5');
     manifest.push({ folder, name, sha256: files[name] });
     required.delete(name);
   }
-  mapDirectory(host, folder, true);
+  kits[folder] = host;
 }
 assert.equal(required.size, 0, `缺少离线工具：${[...required].join(', ')}`);
 
-const git = args => execFileSync('git', args, { cwd: PROJECT, encoding: 'utf8', windowsHide: true });
-const names = git(['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...SOURCE_ENTRIES])
-  .split('\0').filter(name => name && lstatSync(join(PROJECT, name), { throwIfNoEntry: false }));
-const source = names.map(name => {
-  assertPublicSourcePath(name);
-  const file = join(PROJECT, name);
-  assert(samePath(realpathSync.native(file), file));
-  regular(file, 8 * 1024 * 1024);
-  return { name, sha256: sha256(readFileSync(file)) };
-});
-assert(names.includes('scripts/lib/sandbox.mjs') && names.includes('scripts/lib/sandbox-guest.ps1'));
-mkdirSync(run); mkdirSync(input); mkdirSync(output);
-mapDirectory(input, 'QGInput', true);
-mapDirectory(output, 'QGOutput', false);
-const list = join(run, 'source.lst'), archive = join(input, 'project.tar');
-save(list, names.join('\n') + '\n');
-execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-cf', archive, '-C', PROJECT, '-T', list], { windowsHide: true });
-assert(source.every(item => sha256(readFileSync(join(PROJECT, item.name))) === item.sha256), '准备期间源码已变动。');
-manifest.push({ folder: 'QGInput', name: 'project.tar', sha256: sha256(readFileSync(archive)) });
-const inputs = JSON.stringify(manifest);
-save(join(input, 'inputs.json'), inputs);
-copyFileSync(join(PROJECT, 'scripts/lib/sandbox-guest.ps1'), join(input, 'run.ps1'));
-const config = join(run, 'run.wsb');
-save(config, `<Configuration>
-  <Networking>Disable</Networking><ClipboardRedirection>Disable</ClipboardRedirection>
-  <VGpu>Disable</VGpu><AudioInput>Disable</AudioInput><VideoInput>Disable</VideoInput><PrinterRedirection>Disable</PrinterRedirection>
-  <MemoryInMB>${scriptsOnly ? 4096 : 8192}</MemoryInMB>
-  <MappedFolders>${mappings.join('\n')}</MappedFolders>
-  <LogonCommand><Command>powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\QGInput\\run.ps1 -RunId ${id} -ManifestHash ${sha256(inputs)}${scriptsOnly ? ' -ScriptsOnly' : ''}</Command></LogonCommand>
-</Configuration>`);
-console.log(`Windows Sandbox: ${id}`);
-execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
-  $ErrorActionPreference='Stop'
-  if (@(Get-Process -Name WindowsSandbox,WindowsSandboxClient,WindowsSandboxRemoteSession -ErrorAction SilentlyContinue).Count) {throw '已有沙箱运行，不干扰现有会话。'}
-  $exe=Join-Path $env:SystemRoot 'System32/WindowsSandbox.exe'
-  $sig=Get-AuthenticodeSignature $exe
-  if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation' -or (Get-FileHash $env:QG_CONFIG).Hash -ine $env:QG_CONFIG_HASH) {throw '请检查沙箱启动器签名和配置。'}
-  $p=Start-Process -FilePath $exe -ArgumentList ('"'+$env:QG_CONFIG+'"') -PassThru -WindowStyle Minimized
-  $clock=[Diagnostics.Stopwatch]::StartNew()
-  while (!(Test-Path -LiteralPath $env:QG_DONE)) {
-    if ($clock.Elapsed.TotalSeconds -gt 1200 -or ($p.HasExited -and $p.ExitCode -ne 0)) {throw '未收到来宾报告，停止验证。'}
-    Start-Sleep -Milliseconds 1000
-  }
-  if (!$p.WaitForExit(45000)) {throw '来宾尚未退出，不读取未完成的输出。'}
-`], { env: { ...process.env, QG_CONFIG: config, QG_CONFIG_HASH: sha256(readFileSync(config)), QG_DONE: join(output, 'done.json') }, windowsHide: true });
-
-// 宿主不执行来宾文件，不使用报告内的路径，只读取预期的一级文件。
-plain(output);
-const receipts = readdirSync(output).map(name => {
-  assert(isSandboxReport(name), `未授权的回传项：${name}`);
-  const file = join(output, name);
-  regular(file, 32 * 1024 * 1024);
-  return { name, sha256: sha256(readFileSync(file)) };
-});
-const result = JSON.parse(readFileSync(join(output, 'done.json'), 'utf8'));
-assert.equal(result.id, id);
-save(join(run, 'receipts.json'), JSON.stringify({ id, source: sha256(JSON.stringify(source)), reports: receipts }, null, 2));
-console.log(JSON.stringify({ id, status: result.status, stage: result.stage, reports: receipts.map(item => item.name) }));
-if (result.status !== 'passed') process.exitCode = 1;
-else {
-  const expected = ['done.json', 'scripts.json'];
-  if (!scriptsOnly) expected.push('frontend.json', 'graph-report.json', 'rust-integration.json', 'rust-integration.log', 'rust-unit.json', 'rust-unit.log');
-  assert.deepEqual(receipts.map(item => item.name).sort(), expected.sort(), '缺少完整回归所需的报告。');
+function baselineFiles() {
+  assert.equal(git(['rev-parse', `${baseline}^{tree}`]).toString().trim(), tree);
+  const entries = git(['ls-tree', '-r', '-z', baseline, '--', ...SOURCE_ENTRIES]).toString('utf8').split('\0').filter(Boolean).map(record => {
+    const match = /^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/.exec(record);
+    assert(match, 'A 不允许链接或子模块。');
+    return { name: assertPublicSourcePath(match[2]), oid: match[1] };
+  });
+  const data = git(['cat-file', '--batch'], entries.map(entry => entry.oid).join('\n') + '\n');
+  let offset = 0;
+  const files = entries.map(({ name, oid }) => {
+    const end = data.indexOf(10, offset), header = data.toString('ascii', offset, end);
+    const bytes = Number(header.split(' ')[2]);
+    assert.equal(header, `${oid} blob ${bytes}`);
+    offset = end + 1 + bytes;
+    assert.equal(data[offset], 10);
+    const digest = sha256(data.subarray(end + 1, offset)); offset++;
+    return { name, bytes, sha256: digest };
+  });
+  assert.equal(offset, data.length);
+  checkSource(files, true);
+  return files;
 }
+const promoted = plan.compare ? await comparisonInput() : null;
+const before = plan.compare ? (promoted?.files ?? baselineFiles()) : undefined;
+if (promoted) {
+  checkSource(before, false);
+  for (const { name } of before) assertPublicSourcePath(name);
+  assert.notEqual(sha256(JSON.stringify(before)), sha256(JSON.stringify(source)), '基线和候选源完全相同');
+}
+const beforeSource = before && sha256(JSON.stringify(before));
+const wanted = { source: sourceHash, beforeSource, tools: [...manifest], promoted: !!promoted };
+const runName = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+// 只复用主控已签收且逐字节复核的宿主输入，不重用旧输出、来宾程序或运行目录。
+function reusableInput() {
+  for (const candidate of readdirSync(base).filter(name => runName.test(name))) {
+    const dir = join(base, candidate), file = join(dir, 'receipts.json');
+    if (!lstatSync(file, { throwIfNoEntry: false })) continue;
+    plain(dir); regular(file, 1024 * 1024);
+    const prior = JSON.parse(readFileSync(file, 'utf8'));
+    if (prior.id !== candidate || prior.source !== sourceHash || prior.beforeSource !== beforeSource || !prior.scope) continue;
+    assert(runName.test(prior.inputId));
+    const folder = join(base, prior.inputId, 'input'), list = join(folder, 'inputs.json');
+    plain(folder); regular(list, 1024 * 1024);
+    const bytes = readFileSync(list);
+    assert.equal(sha256(bytes), prior.inputs, '复用输入清单已变化');
+    const entries = JSON.parse(bytes);
+    if (!matchesInput(wanted, prior, entries)) continue;
+    const names = readdirSync(folder);
+    if (!names.includes('project.tar') || before && !names.includes('before.tar')) continue;
+    validateInputFiles(entries, names, name => {
+      const file = join(folder, name); regular(file, 64 * 1024 * 1024);
+      return sha256(readFileSync(file));
+    });
+    for (const [name, script] of [['run.ps1', 'sandbox-guest.ps1'], ['guest-source.mjs', 'guest-source.mjs']]) {
+      assert.equal(entries.find(item => item.name === name).sha256, source.find(item => item.name === 'scripts/lib/' + script).sha256);
+    }
+    return { inputId: prior.inputId, entries };
+  }
+}
+const reuse = reusableInput(), inputId = reuse?.inputId ?? id;
+const input = join(base, inputId, 'input');
+function addInput(name, bytes) {
+  save(join(input, name), bytes);
+  manifest.push({ folder: 'QGInput', name, sha256: sha256(bytes) });
+}
+mkdirSync(run); mkdirSync(output);
+if (reuse) {
+  manifest.push(...reuse.entries.filter(item => item.folder === 'QGInput'));
+} else {
+  mkdirSync(input);
+  if (before) {
+    addInput('before.json', JSON.stringify(before));
+    if (promoted) addInput('promoted.sha256', sha256(JSON.stringify(before)));
+    addInput('before.tar', promoted?.bytes ?? git(['archive', '--format=tar', baseline, '--', ...SOURCE_ENTRIES]));
+  }
+  const list = join(run, 'source.lst'), archive = join(input, 'project.tar');
+  addInput('project.json', JSON.stringify(source));
+  save(list, source.map(item => item.name).join('\n') + '\n');
+  execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-cf', archive, '-C', PROJECT, '-T', list], { windowsHide: true });
+  manifest.push({ folder: 'QGInput', name: 'project.tar', sha256: sha256(readFileSync(archive)) });
+  for (const [name, script] of [['run.ps1', 'sandbox-guest.ps1'], ['guest-source.mjs', 'guest-source.mjs']]) {
+    const file = `scripts/lib/${script}`, bytes = readFileSync(join(PROJECT, file));
+    assert.equal(sha256(bytes), source.find(item => item.name === file)?.sha256);
+    addInput(name, bytes);
+  }
+  save(join(input, 'inputs.json'), JSON.stringify(manifest));
+}
+assert.deepEqual(workingFiles(), source, '准备期间源码已变动。');
+const inputs = JSON.stringify(manifest);
+assert.equal(sha256(readFileSync(join(input, 'inputs.json'))), sha256(inputs));
+const bootstrap = join(input, 'run.ps1');
+assert.equal(sha256(readFileSync(bootstrap)), manifest.find(item => item.name === 'run.ps1').sha256);
+const work = join(run, 'work');
+console.log(JSON.stringify({ id, mode, scope, inputId, source: sourceHash, reused: !!reuse, environment: 'local' }));
+// 不继承 Git 重定向、运行时覆盖、凭据或 Node 启动钩子。
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(SystemRoot|SystemDrive|WINDIR|ComSpec|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|OS|PATHEXT|ProgramData|ProgramFiles|ProgramFiles[(]x86[)]|ProgramW6432|USERPROFILE|USERNAME|LOCALAPPDATA|APPDATA|TEMP|TMP|PUBLIC|ALLUSERSPROFILE)$/i.test(key)));
+const system = join(process.env.SystemRoot, 'System32');
+const powershell = join(system, 'WindowsPowerShell/v1.0');
+execFileSync(join(powershell, 'powershell.exe'), ['-NoProfile','-NonInteractive','-File',bootstrap,
+  '-RunId', id, '-ManifestHash', sha256(inputs), '-Scope', scope], { windowsHide: true, stdio: 'inherit',
+  env: { ...env, PATH: [system, process.env.SystemRoot, powershell, join(system,'Wbem')].join(';'),
+    QG_LOCAL_WORK: work, QG_LOCAL_INPUT: input, QG_LOCAL_KITS: JSON.stringify(kits), QG_SANDBOX_RUN_ID: id } });
+assert.deepEqual(workingFiles(), source, '运行期间来源变化，不签收');
+
+// 只读取预期的一级文件，不执行回传内容。
+plain(output);
+const reports = new Map();
+for (const name of readdirSync(output)) {
+  assert(isSandboxReport(name), '未授权的回传项。');
+  const file = join(output, name);
+  regular(file, reportLimit(name));
+  reports.set(name, readFileSync(file));
+}
+const result = JSON.parse(reports.get('done.json').toString('utf8'));
+assert.equal(result.id, id);
+assert.equal(result.inputs, sha256(inputs));
+assert.equal(result.mode, mode); assert.equal(result.scope, scope);
+const context = { id, inputId, mode, scope, source: sourceHash,
+  beforeSource, inputs: sha256(inputs), binary: result.binary, before: result.before, installer: result.installer };
+checkReportSet([...reports.keys()], scope, result.status);
+await verifyReports(reports, context, result.status);
+const receipts = [...reports].map(([name, bytes]) => ({ name, sha256: sha256(bytes), bytes: bytes.length }));
+const receipt = { ...context, status: result.status, stage: result.stage, reports: receipts,
+  ...(cause ? { causeHash: sha256(JSON.stringify([cause.root.trim(), cause.fix.trim()])) } : {}) };
+save(join(run, 'receipts.json'), JSON.stringify(receipt, null, 2));
+await recordOutcome(receipt, result, cause);
+console.log(JSON.stringify({ id, mode, scope, status: result.status, stage: result.stage, reports: receipts.map(item => item.name) }));
+if (result.status !== 'passed') process.exitCode = result.status === 'blocked' ? 2 : 1;

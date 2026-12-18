@@ -37,8 +37,8 @@ export default defineComponent({
 <style scoped>
 .message-content { white-space:pre-wrap; overflow-wrap:anywhere; }
 .message-inline { white-space:inherit; }
-.message-content a { color:var(--brand,#b1d5be); text-decoration:underline; text-decoration-color:color-mix(in srgb,var(--brand,#b1d5be) 55%,transparent); text-underline-offset:2px; cursor:pointer; }
+.message-content a { color:var(--brand); text-decoration:underline; text-decoration-color:color-mix(in srgb,var(--brand) 55%,transparent); text-underline-offset:2px; cursor:pointer; }
 .message-content a:hover { text-decoration-color:currentColor; }
-.message-content a:focus-visible { outline:2px solid var(--brand,#b1d5be); outline-offset:1px; border-radius:2px; }
-.message-content code { padding:0 3px; border:1px solid var(--line,#2b2e32); border-radius:3px; background:var(--panel-muted,#121416); font: .95em/1.5 Consolas,"Cascadia Code",monospace; }
+.message-content a:focus-visible { outline:2px solid var(--brand); outline-offset:1px; border-radius:2px; }
+.message-content code { padding:0 3px; border:1px solid var(--line); border-radius:3px; background:var(--panel-muted); font: .95em/1.5 Consolas,"Cascadia Code",monospace; }
 </style>

@@ -224,25 +224,4 @@ export class StateStore {
   private trimReviews(now: number): void { this.state.reviews = this.state.reviews.filter(review => review.updatedAt >= now - REVIEW_LIFETIME).sort((a, b) => a.updatedAt - b.updatedAt).slice(-MAX_REVIEWS); }
 }
 
-export class Requests {
-  private active = new Map<string, { id: string; generation: number }>();
-  private count = 0;
-  constructor(private readonly cancelHost: (requestId: string) => Promise<void>) {}
-  begin(channel: string): { id: string; current: () => boolean; finish: () => void } {
-    this.cancel(channel);
-    const generation = ++this.count;
-    const id = `ui-${Date.now().toString(36)}-${generation}-${Math.random().toString(36).slice(2, 8)}`;
-    this.active.set(channel, { id, generation });
-    return {
-      id,
-      current: () => this.active.get(channel)?.generation === generation,
-      finish: () => { if (this.active.get(channel)?.generation === generation) this.active.delete(channel); },
-    };
-  }
-  cancel(channel: string): void {
-    const request = this.active.get(channel);
-    this.active.delete(channel);
-    if (request) void this.cancelHost(request.id).catch(() => undefined);
-  }
-  cancelAll(except: string[] = []): void { for (const channel of this.active.keys()) if (!except.includes(channel)) this.cancel(channel); }
-}
+export { Requests } from './requests';

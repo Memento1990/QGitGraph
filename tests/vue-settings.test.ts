@@ -3,7 +3,7 @@ import { createRenderer, defineComponent, h, nextTick, reactive, ssrContextKey, 
 import * as Vue from 'vue';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
+import { compileScript, compileTemplate, parse, registerTS } from '@vue/compiler-sfc';
 import ts from 'typescript';
 import SettingsSfc from '../src/components/SettingsDialog.vue';
 import { createPreferencesDraft, importSettingLabel, SETTINGS_SECTIONS, SETTINGS_SPECS, settingsLocale, type SettingsDialogProps, type SettingsSave } from '../src/controllers/preferences';
@@ -14,18 +14,21 @@ import { label } from '../src/i18n/settings';
 
 // Test real SFC rendering and handlers with Vue's custom renderer. Only Reka's browser-only
 // portal/focus layer is replaced; these tests do not claim native keyboard/focus coverage.
-vi.mock('reka-ui', async () => {
+vi.mock('reka-ui', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
   const { defineComponent, h } = await import('vue');
   const primitive = (tag: string) => defineComponent({ inheritAttrs: false, setup: (_, { attrs, slots }) => () => h(tag, attrs, slots.default?.()) });
   return {
-    DialogRoot: defineComponent({ props: { open: Boolean }, setup: (props, { slots }) => () => props.open ? slots.default?.() : null }),
-    DialogPortal: defineComponent({ setup: (_, { slots }) => () => slots.default?.() }),
+    ...actual,
+    DialogRoot: defineComponent({ inheritAttrs: false, props: { open: Boolean }, emits: ['update:open'], setup: (props, { slots }) => () => props.open ? slots.default?.() : null }),
+    DialogPortal: defineComponent({ inheritAttrs: false, props: ['forceMount'], setup: (_, { slots }) => () => slots.default?.() }),
     DialogContent: primitive('section'), DialogOverlay: primitive('aside'), DialogTitle: primitive('h2'), DialogDescription: primitive('p'),
   };
 });
 
 // Vitest's node environment compiles Vue SFC templates for SSR. Use the real imported
 // script setup with its source compiled for Vue's custom client renderer instead.
+registerTS(() => ts);
 function clientComponent(component: Component, file: string): Component {
   const filename = fileURLToPath(new URL(file, import.meta.url));
   const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename });
@@ -37,10 +40,11 @@ function clientComponent(component: Component, file: string): Component {
   target.render = new Function('Vue', javascript)(Vue); delete target.ssrRender;
   return target as Component;
 }
+for (const [path, component] of Object.entries(import.meta.glob('../src/components/ui/**/*.vue', { eager: true, import: 'default' }))) clientComponent(component as Component, path);
 const SettingsDialog = clientComponent(SettingsSfc, '../src/components/SettingsDialog.vue');
 
-interface TestNode { type: string; text: string; props: Record<string, unknown>; children: TestNode[]; parent: TestNode | null }
-function node(type: string, text = ''): TestNode { return { type, text, props: {}, children: [], parent: null }; }
+interface TestNode { closest(): null; type: string; text: string; props: Record<string, unknown>; children: TestNode[]; parent: TestNode | null }
+function node(type: string, text = ''): TestNode { return { type, text, props: {}, children: [], parent: null, closest: () => null }; }
 const renderer = createRenderer<TestNode, TestNode>({
   createElement: type => node(type), createText: text => node('#text', text), createComment: text => node('#comment', text),
   setText: (target, text) => { target.text = text; },
@@ -72,8 +76,11 @@ const action = (root: TestNode, name: string): TestNode => find(root, 'data-acti
 const setting = (root: TestNode, name: string): TestNode => find(root, 'data-setting', name);
 function event(target: TestNode, name: string, value?: string | boolean): void {
   const event = { target: { value, checked: value }, preventDefault: vi.fn(), stopPropagation: vi.fn() };
+  if (target.props.role === 'checkbox') {
+    expect(target.props['aria-checked']).toBe(!value); name = 'Click';
+  }
   const handler = target.props[`on${name}`] as ((event: unknown) => void) | undefined;
-  if (!handler) throw new Error(`Missing handler ${name}`); handler(event);
+  if (!handler) throw new Error(`Missing handler ${name}`); for (const fn of Array.isArray(handler) ? handler : [handler]) fn(event);
 }
 async function click(root: TestNode, name: string): Promise<void> { event(action(root, name), 'Click'); await settle(); }
 async function edit(root: TestNode, name: string, value: string | boolean): Promise<void> {
@@ -95,7 +102,7 @@ function settings(overrides: Partial<SettingsDialogProps> = {}) {
   const instance = mount(SettingsDialog, { open: true, settings: structuredClone(DEFAULT_SETTINGS), globalSettings: structuredClone(DEFAULT_SETTINGS), repo, scope: 'global', host: bridge as unknown as Host, ...overrides, onSave: (value: SettingsSave) => saves.push(value), onReset: (value: unknown) => resets.push(value), onScope: (value: unknown) => scopes.push(value), 'onUpdate:open': (value: unknown) => opens.push(value) });
   return { ...instance, bridge, saves, resets, scopes, opens };
 }
-beforeEach(() => { initI18n('en', []); vi.stubGlobal('navigator', { languages: ['en-US'], language: 'en-US' }); vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Dialogs must not call fetch'); })); });
+beforeEach(() => { vi.stubGlobal('Element', class {}); initI18n('en', []); vi.stubGlobal('navigator', { languages: ['en-US'], language: 'en-US' }); vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Dialogs must not call fetch'); })); });
 afterEach(() => { for (const app of mounted.splice(0)) app.unmount(); initI18n('en', []); vi.unstubAllGlobals(); });
 
 describe('formal Vue settings schema and drafts', () => {
@@ -214,7 +221,7 @@ describe('SettingsDialog real Vue rendering and event contract', () => {
 
   it('does not enable external avatars without explicit privacy consent', async () => {
     const { root, saves } = settings(); await section(root, 'files'); await edit(root, 'avatars', true);
-    expect(setting(root, 'avatars').props.checked).toBe(false); expect(content(find(root, 'data-settings-confirm'))).toContain('Gravatar');
+    expect(setting(root, 'avatars').props['aria-checked']).toBe(false); expect(content(find(root, 'data-settings-confirm'))).toContain('Gravatar');
     await click(root, 'cancel-settings-confirm'); expect(saves).toEqual([]);
     await edit(root, 'avatars', true); await click(root, 'confirm-settings'); await click(root, 'save-settings'); expect(saves).toEqual([{ scope: 'global', patch: { avatars: true } }]);
   });

@@ -25,7 +25,8 @@ const props = withDefaults(defineProps<Props>(), {
     :data-size="size"
     :as="as"
     :as-child="asChild"
-    :class="cn(buttonVariants({ variant, size }), props.class)"
+    :class="variant || size ? cn(buttonVariants({ variant, size }), props.class) : props.class"
+    :type="as === 'button' ? 'button' : undefined"
   >
     <slot />
   </Primitive>

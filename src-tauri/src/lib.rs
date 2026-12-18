@@ -5,6 +5,9 @@ mod commands;
 mod discovery;
 pub mod error;
 pub mod git;
+#[cfg(test)]
+#[path = "../tests/ipc/contract.rs"]
+mod ipc_contract;
 pub mod model;
 mod performance;
 #[cfg(test)]

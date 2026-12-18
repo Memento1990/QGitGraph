@@ -12,8 +12,10 @@ import {
   RepositorySummaryScheduler, repositorySummaryFromSnapshot, type RepositorySummaryMap,
 } from '../lib/repository-summaries';
 import { normalizeHistoryScope, normalizeSettingsPatch } from '../lib/settings-schema';
-import { effectiveSettings, normalizeDirectoryScope, normalizeState, Requests, StateStore, isImmutableOid } from '../lib/state';
+import { effectiveSettings, normalizeDirectoryScope, normalizeState, StateStore, isImmutableOid } from '../lib/state';
 import { countWorkingFiles, deriveStatus, type StatusCounts, type StatusModel, type StatusResult } from '../lib/status';
+import { Requests } from '../lib/requests';
+import { createRepositoryLifecycle } from './repository-lifecycle';
 
 const MAX_COMMITS = 50_000;
 export interface WorkspaceHistoryQuery {
@@ -115,6 +117,7 @@ export interface WorkspaceController {
   revealHead(): Promise<boolean>;
   cancel(scope?: 'history' | 'directory' | 'open' | 'all'): Promise<boolean>;
   setTrust(trusted: boolean): Promise<boolean>;
+  trustChanged(trusted: boolean): Promise<boolean>;
   savePreferences(patch: SettingsPatch, scope?: 'global' | 'repository'): Promise<boolean>;
   /** Replaces all overrides for the current repository; an empty patch restores inheritance. */
   replaceRepositoryPreferences(patch: SettingsPatch): Promise<boolean>;
@@ -159,7 +162,7 @@ export function createWorkspaceController(host: Host, views?: {
   const state = shallowRef(markRaw(store.state));
   const publishState = (): void => { state.value = markRaw(store.state); triggerRef(state); };
   const queueState = (): void => { store.queue(); publishState(); };
-  const cancelHost = async (id: string): Promise<void> => { try { await host.cancel(id); } catch (issue) { report(issue); throw issue; } };
+  const cancelHost = (id: string) => host.cancel(id);
   const requests = markRaw(new Requests(cancelHost));
   const repo = shallowReactive<WorkspaceRepositoryState>({ current: null, snapshot: null, generation: 0, loading: false,
     refreshing: false, openingPath: null, stale: false, error: null, lastSuccessfulRefresh: null });
@@ -215,22 +218,32 @@ export function createWorkspaceController(host: Host, views?: {
   }, counts.value ?? undefined));
 
   let disposed = false, intent = 0, historyGeneration = 0, directoryGeneration = 0, dirtyEpoch = 0, sequence = 0;
-  let initFlight: Promise<void> | undefined, deactivationFlight: Promise<boolean> | undefined;
+  let initFlight: Promise<void> | undefined;
   let discoveryFlight: Promise<RepositoryDiscovery> | undefined, historyFlight: Promise<boolean> | undefined;
   let unlistenRepository: (() => void) | undefined, unlistenExternal: (() => void) | undefined;
   let watcherTimer: ReturnType<typeof setTimeout> | undefined;
   let refreshResult = false;
-  const current = (generation: number, target: Repository): boolean => !disposed && generation === repo.generation
-    && target.id === repo.current?.id && target.path === repo.current.path;
+  const lifecycle = createRepositoryLifecycle(host, repo, requests, report, () => disposed);
+  const { current } = lifecycle;
   const blocked = (): boolean => disposed || actionBusy.value || trusting.value;
   const allowSwitch = (): boolean => !blocked() || fail(disposed ? 'WORKSPACE_DISPOSED' : 'WORKSPACE_BUSY', 'The workspace cannot switch repositories while an operation is active.');
   const result = (kind: StatusResult['kind'], message: string, code: string): void => {
     notice.value = { id: `${code}:${++sequence}`, kind, message, repoId: repo.current?.id, at: Date.now() };
   };
-  const refreshQueue = markRaw(new CoalescedRefresh(async mask => { refreshResult = await performRefresh(mask); }, {
-    canRun: () => !blocked() && !repo.loading && !repo.refreshing && !history.loading && !metadata.loading && Boolean(repo.current),
-    onError: issue => { report(issue); },
-  }));
+  function createRefreshQueue() {
+    return markRaw(new CoalescedRefresh(async mask => {
+      const generation = repo.generation, result = await performRefresh(mask);
+      if (!disposed && generation === repo.generation) refreshResult = result;
+    }, {
+      canRun: () => !blocked() && !repo.loading && !repo.refreshing && !history.loading && !metadata.loading && Boolean(repo.current),
+      onError: issue => { report(issue); },
+    }));
+  }
+  let refreshQueue = createRefreshQueue();
+  function retireRefreshQueue() {
+    // Native cancellation may still be draining. Never queue new repository work behind the old pass.
+    refreshQueue.dispose(); refreshQueue = createRefreshQueue(); refreshResult = false;
+  }
   function summaryScope(): void {
     const discovery = directory.discovery;
     scheduler.setScope(directory.scope?.root ?? null, discovery && discovery.root === directory.scope?.root ? discovery.repositories : []);
@@ -295,7 +308,7 @@ export function createWorkspaceController(host: Host, views?: {
     } catch (issue) {
       if (request.current() && current(generation, target)) { repo.error = report(issue); repo.stale = Boolean(repo.snapshot); }
       return false;
-    } finally { if (request.current()) repo.refreshing = false; request.finish(); refreshQueue.resume(); }
+    } finally { if (request.finish()) { repo.refreshing = false; refreshQueue.resume(); } }
   }
   async function loadSubmodules(): Promise<boolean> {
     const target = repo.current; if (!target || disposed) return false;
@@ -308,7 +321,7 @@ export function createWorkspaceController(host: Host, views?: {
     } catch (issue) {
       if (request.current() && current(generation, target)) { metadata.error = report(issue); metadata.stale = metadata.submodules.length > 0; }
       return false;
-    } finally { if (request.current()) metadata.loading = false; request.finish(); refreshQueue.resume(); }
+    } finally { if (request.finish()) { metadata.loading = false; refreshQueue.resume(); } }
   }
   function nativeQueryKey(): string {
     const query = history.query, prefs = settings.value;
@@ -317,8 +330,8 @@ export function createWorkspaceController(host: Host, views?: {
       prefs.showTags, prefs.showStashes, prefs.mailmap, prefs.includeTagOnly, prefs.showRemoteHeads,
       prefs.collapseStashAuxiliary, prefs.muteNonAncestors]);
   }
-  function loadHistory(reset: boolean, retain = false): Promise<boolean> {
-    if (!repo.current || disposed || repo.loading || actionBusy.value || !reset && (history.loading || history.cancelled || !history.hasMore)) return Promise.resolve(false);
+  function loadHistory(reset: boolean, retain = false, afterWrite = false): Promise<boolean> {
+    if (!repo.current || disposed || repo.loading || actionBusy.value && !afterWrite || !reset && (history.loading || history.cancelled || !history.hasMore)) return Promise.resolve(false);
     const flight = readHistory(reset, retain); historyFlight = flight;
     void flight.then(() => { if (historyFlight === flight) historyFlight = undefined; });
     return flight;
@@ -360,7 +373,7 @@ export function createWorkspaceController(host: Host, views?: {
     } catch (issue) {
       if (valid()) { history.error = report(issue); history.stale = history.commits.length > 0; history.ready = false; history.cancelled = true; }
       return false;
-    } finally { if (request.current()) history.loading = false; request.finish(); refreshQueue.resume(); }
+    } finally { if (request.finish()) { history.loading = false; refreshQueue.resume(); } }
   }
   async function performRefresh(mask: number): Promise<boolean> {
     const target = repo.current; if (!target || blocked()) return false;
@@ -380,15 +393,17 @@ export function createWorkspaceController(host: Host, views?: {
     await refreshQueue.idle(); return current(generation, target) && refreshResult;
   }
   function stopHistory(): void {
-    ++historyGeneration; requests.cancel('history'); history.loading = false; history.cancelled = true;
+    const generation = ++historyGeneration;
+    requests.cancel('history', issue => { if (!disposed && generation === historyGeneration) report(issue); });
+    history.loading = false; history.cancelled = true;
     refreshQueue.cancel(); result('cancelled', 'History loading cancelled.', 'history-cancelled');
   }
   function cancelDirectory(): void {
     ++directoryGeneration; requests.cancel('discovery'); directory.loading = false;
     directory.cancelled = true; directory.pendingScope = null;
   }
-  function resetActive(preserveOpen = false): void {
-    requests.cancelAll(['discovery', 'deactivate', ...(preserveOpen ? ['open'] : [])]); refreshQueue.cancel();
+  function resetActive(): void {
+    requests.cancelAll(['discovery', 'deactivate']); retireRefreshQueue();
     clearTimeout(watcherTimer); watcherTimer = undefined; ++historyGeneration; dirtyEpoch++;
     repo.snapshot = null; repo.current = null; repo.loading = false; repo.refreshing = false;
     repo.openingPath = null; repo.stale = false; repo.error = null; repo.lastSuccessfulRefresh = null;
@@ -400,18 +415,7 @@ export function createWorkspaceController(host: Host, views?: {
   async function closeCurrent(clearLast = true): Promise<boolean> {
     saveView(); ++repo.generation; resetActive();
     if (clearLast) { store.state.lastRepo = null; queueState(); }
-    const previous = deactivationFlight;
-    const flight = (async (): Promise<boolean> => {
-      if (previous) await previous;
-      const request = requests.begin('deactivate');
-      try {
-        if (!host.deactivateRepository) return fail('HOST_UNSUPPORTED', 'This host cannot deactivate the active repository watcher.');
-        await host.deactivateRepository(request.id); return true;
-      } catch (issue) { report(issue); return false; }
-      finally { request.finish(); }
-    })();
-    deactivationFlight = flight;
-    return flight;
+    return lifecycle.deactivate();
   }
   async function closeRepository(): Promise<boolean> {
     if (!allowSwitch()) return false;
@@ -432,28 +436,24 @@ export function createWorkspaceController(host: Host, views?: {
   async function openRepository(path: string, scopeRoot?: string): Promise<boolean> {
     if (!allowSwitch()) return false;
     saveView(); const epoch = ++intent, generation = ++repo.generation;
-    requests.cancelAll(['deactivate', ...(scopeRoot ? ['discovery'] : [])]); refreshQueue.cancel();
+    requests.cancelAll(['deactivate', ...(scopeRoot ? ['discovery'] : [])]); retireRefreshQueue();
     clearTimeout(watcherTimer); watcherTimer = undefined;
-    ++historyGeneration; history.loading = false; history.ready = false; history.stale = history.commits.length > 0;
+    ++historyGeneration; history.loading = false; history.stale ||= !history.ready && history.commits.length > 0;
     repo.refreshing = false; metadata.loading = false;
-    if (!scopeRoot) cancelDirectory();
-    repo.loading = true; repo.openingPath = path; repo.stale = Boolean(repo.snapshot); error.value = null; notice.value = null;
-    const request = requests.begin('open');
-    const valid = (): boolean => request.current() && generation === repo.generation && !disposed;
+    if (!scopeRoot && directory.loading) cancelDirectory();
+    error.value = null; notice.value = null;
     try {
-      if (deactivationFlight && !await deactivationFlight) {
-        if (valid()) fail('DEACTIVATION_FAILED', 'The previous repository watcher could not be deactivated. Retry closing it before opening another repository.');
-        return false;
-      }
-      if (!valid()) return false;
-      const opened = await host.openRepository(path, request.id, scopeRoot);
-      if (!valid()) return false;
-      resetActive(true); repo.current = markRaw(opened);
+      const opened = await lifecycle.open(path, scopeRoot);
+      if (!opened || generation !== repo.generation || disposed) return false;
+      resetActive(); repo.current = markRaw(opened);
       history.query = restoredQuery(store.state.views[opened.id]);
       const saved = store.state.views[opened.id]; restoring = Boolean(saved);
       store.state.lastRepo = opened.path;
       store.state.recent = [{ path: opened.path, name: opened.name }, ...store.state.recent.filter(item => item.path !== opened.path)].slice(0, 30);
-      if (!scopeRoot) { directory.scope = null; directory.discovery = null; directory.pendingScope = null; store.state.directoryScope = null; summaryScope(); }
+      if (!scopeRoot) {
+        directory.scope = null; directory.discovery = null; directory.pendingScope = null;
+        directory.cancelled = false; directory.error = null; store.state.directoryScope = null; summaryScope();
+      }
       queueState();
       const reads = [loadSnapshot(), loadHistory(true), loadSubmodules()];
       const restoringHistoryGeneration = historyGeneration;
@@ -478,8 +478,8 @@ export function createWorkspaceController(host: Host, views?: {
       }
       if (!saved && current(generation, opened)) saveView();
       return current(generation, opened) && values.every(Boolean) && restored;
-    } catch (issue) { if (valid()) { repo.error = report(issue); repo.stale = Boolean(repo.snapshot); } return false; }
-    finally { if (generation === repo.generation) { repo.loading = false; repo.openingPath = null; } request.finish(); refreshQueue.resume(); }
+    } catch (issue) { if (generation === repo.generation && !disposed) report(issue); return false; }
+    finally { if (generation === repo.generation) refreshQueue.resume(); }
   }
   async function selectRepository(candidate: RepositoryCandidate): Promise<boolean> {
     if (!allowSwitch()) return false;
@@ -572,32 +572,45 @@ export function createWorkspaceController(host: Host, views?: {
   }
   async function cancel(scope: 'history' | 'directory' | 'open' | 'all' = 'history'): Promise<boolean> {
     ++intent;
+    if (actionBusy.value || trusting.value || disposed) return false;
     if (scope === 'history' || scope === 'all') stopHistory();
     if (scope === 'directory' || scope === 'all') cancelDirectory();
     if (scope === 'open' || scope === 'all') {
       if (!allowSwitch()) return false;
-      return closeCurrent();
+      if (scope === 'all') return closeCurrent();
+      if (repo.loading) { ++repo.generation; lifecycle.cancelOpen(); }
+      else {
+        if (history.loading) stopHistory();
+        requests.cancel('snapshot'); requests.cancel('submodules'); repo.refreshing = false; metadata.loading = false;
+      }
+      refreshQueue.resume();
     }
     return true;
   }
   async function flush(): Promise<boolean> {
     try { await store.flush(); publishState(); return true; } catch (issue) { report(issue); publishState(); return false; }
   }
+  async function trustChanged(trusted: boolean): Promise<boolean> {
+    if (!repo.current || disposed || repo.loading) return false;
+    clearTimeout(watcherTimer); watcherTimer = undefined;
+    ++repo.generation; ++historyGeneration; ++intent;
+    requests.cancelAll(['discovery', 'deactivate']); retireRefreshQueue();
+    repo.current = markRaw({ ...repo.current, trusted }); repo.snapshot = null; repo.stale = true;
+    metadata.submodules = markRaw([]); metadata.loading = false; repo.refreshing = false; history.loading = false;
+    scheduler.refresh(repo.current.path);
+    return refresh();
+  }
   async function setTrust(trusted: boolean): Promise<boolean> {
-    const target = repo.current; if (!target || blocked()) return false;
+    const target = repo.current; if (!target || blocked() || repo.loading) return false;
     const generation = repo.generation; ++intent; trusting.value = true;
     requests.cancel('snapshot'); requests.cancel('submodules'); repo.refreshing = false; metadata.loading = false;
     try {
       await host.trustRepository(target.id, trusted);
       if (!current(generation, target)) return false;
-      repo.current = markRaw({ ...repo.current!, trusted }); repo.stale = Boolean(repo.snapshot);
-      store.state.trusted = store.state.trusted.filter(path => path !== target.path);
-      if (trusted) store.state.trusted.push(target.path);
-      queueState(); scheduler.refresh(target.path);
+      // Authorization is owned by the native host, not ordinary preferences.
     } catch (issue) { if (current(generation, target)) report(issue); return false; }
     finally { trusting.value = false; refreshQueue.resume(); }
-    const values = await Promise.all([refresh(), flush()]);
-    return values.every(Boolean);
+    return trustChanged(trusted);
   }
   async function savePreferences(patch: SettingsPatch, scope: 'global' | 'repository' = 'global'): Promise<boolean> {
     if (disposed) return false;
@@ -641,6 +654,15 @@ export function createWorkspaceController(host: Host, views?: {
   }
   function removeRecent(path: string): void {
     if (disposed) return; store.state.recent = store.state.recent.filter(item => item.path !== path); queueState();
+  }
+  async function refreshAfterAction(id: string, generation: number): Promise<boolean> {
+    const target = repo.current;
+    if (!target || target.id !== id || !current(generation, target)) return false;
+    if (!actionBusy.value) return refresh();
+    // The writer already supplied the authoritative snapshot. Keep its lease through both dependent reads.
+    const values = await Promise.all([loadHistory(true, true, true), loadSubmodules()]);
+    if (!current(generation, target)) return false;
+    saveView(); return values.every(Boolean);
   }
   function setActionBusy(value: boolean): void { actionBusy.value = value; if (!value) refreshQueue.resume(); }
   function init(): Promise<void> {
@@ -687,10 +709,7 @@ export function createWorkspaceController(host: Host, views?: {
     for (const unlisten of [unlistenRepository, unlistenExternal]) { try { unlisten?.(); } catch (issue) { report(issue); } }
     unlistenRepository = undefined; unlistenExternal = undefined;
     // Preserve lastRepo/directoryScope for the next startup; disposal is not a user close.
-    const values = await Promise.allSettled([store.flush(), (async () => {
-      if (deactivationFlight) await deactivationFlight;
-      if (host.deactivateRepository) await host.deactivateRepository();
-    })()]);
+    const values = await Promise.allSettled([store.flush(), lifecycle.dispose()]);
     for (const value of values) if (value.status === 'rejected') report(value.reason);
     repo.loading = false; repo.refreshing = false; history.loading = false; directory.loading = false; metadata.loading = false;
   }
@@ -699,10 +718,10 @@ export function createWorkspaceController(host: Host, views?: {
     visibleCommits, graphRows, repositoryTree, summaries, diagnostics, sessions, initialized, busy, actionBusy, trusting,
     error, notice, status, reveal, init, openRepository, openDirectory, pickRepository: () => pick('repository'),
     pickDirectory: () => pick('directory'), selectRepository, closeRepository, closeDirectory, deactivate: closeRepository,
-    refresh, loadMore: () => loadHistory(false), setQuery, select, revealOid, revealHead, cancel, setTrust, savePreferences, replaceRepositoryPreferences,
+    refresh, loadMore: () => loadHistory(false), setQuery, select, revealOid, revealHead, cancel, setTrust, trustChanged, savePreferences, replaceRepositoryPreferences,
     updateLayout, saveView, queueView, setDirectoryPreferences, removeRecent, setVisibleCandidates: values => { summaryScope(); scheduler.setVisible(values); },
     refreshSummaries: path => scheduler.refresh(path), setActionBusy, applySnapshot,
-    refreshAfterAction: (id, generation) => repo.current?.id === id && repo.generation === generation ? refresh() : Promise.resolve(false),
+    refreshAfterAction,
     flush, dismissError: () => { error.value = null; }, dismissNotice: () => { notice.value = null; }, dispose,
   };
 }

@@ -1,12 +1,19 @@
 <script setup lang="ts">
+import Disclosure from '@/components/ui/Disclosure.vue';
+import { Notice } from '@/components/ui/feedback';
+import { m as scan } from '@/i18n/repositories';
+import DisclosureButton from '@/components/ui/DisclosureButton.vue';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Badge } from '@/components/ui/badge';
 import { computed, onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue';
-import { TreeItem, TreeRoot } from 'reka-ui';
+import { TreeItem, TreeRoot } from '@/components/ui/tree';
 import {
   Archive, ArrowDown, ArrowUp, ChevronDown, ChevronRight, CornerUpLeft, Folder, FolderGit2, GitBranch,
   Package, Plus, RefreshCw, Search, ShieldCheck, Tag,
 } from 'lucide-vue-next';
 import RepositoryMenu from '@/components/RepositoryMenu.vue';
-import type { GitRef, Stash, SubmoduleInfo } from '@/shared/protocol';
+import type { GitRef, Stash, SubmoduleInfo, RepositoryDiscovery } from '@/shared/protocol';
 import { m as repositoryMessages } from '@/i18n/repository-actions';
 import { resolveText } from '@/lib/i18n';
 import {
@@ -26,6 +33,10 @@ const props = withDefaults(defineProps<{
   busy: boolean;
   loading: boolean;
   inlineLocal?: boolean;
+  discovery?: RepositoryDiscovery | null;
+  omittedCount?: number;
+  cancelled?: boolean;
+  scanError?: string;
 }>(), { inlineLocal: false });
 const emit = defineEmits<{
   select: [path: string];
@@ -41,6 +52,36 @@ const emit = defineEmits<{
 defineSlots<{ local?: (props: { repository: NavigationRepository }) => unknown }>();
 const locale = useNavigationLocale();
 const text = (key: Parameters<typeof navigationText>[0]) => navigationText(key, locale.value);
+const scanDetails = ref(false);
+const scanMessage = computed(() => {
+  const data = props.discovery;
+  if (props.loading) return scan(data ? 'scanningPrevious' : 'scanning');
+  if (props.scanError) return scan(data ? 'failedPrevious' : 'failed');
+  if (props.cancelled) return scan(data ? 'cancelledPrevious' : 'cancelled');
+  if (!data) return null;
+  const count = Math.max(0, data.repositories.length - (props.omittedCount ?? 0));
+  if (!data.complete || data.limit || props.omittedCount) return count ? scan(count === 1 ? 'partialOne' : 'partialMany', { count }) : scan('partialEmpty');
+  if (data.warnings.length) return scan(count === 1 ? 'completeWarningsOne' : 'completeWarningsMany', { count });
+  return count ? null : scan('empty');
+});
+const scanNotes = computed(() => {
+  const data = props.discovery, notes = [];
+  if (props.scanError) notes.push(props.scanError);
+  if (!data || props.loading || props.cancelled) return notes;
+  const limits = { candidates: 'limitCandidates', directories: 'limitDirectories', entries: 'limitEntries', queue: 'limitQueue', output: 'limitOutput', time: 'limitTime' } as const;
+  const warnings = { 'permission-denied': 'warningPermission', io: 'warningIo', 'outside-root': 'warningOutsideRoot', 'link-skipped': 'warningLink', 'invalid-path': 'warningInvalidPath' } as const;
+  if (data.limit) {
+    const key = Object.hasOwn(limits, data.limit) && limits[data.limit as keyof typeof limits];
+    notes.push(key ? scan(key) : scan('limitUnknown', { code: data.limit }));
+  }
+  for (const { code, count } of data.warnings) {
+    const key = Object.hasOwn(warnings, code) && warnings[code as keyof typeof warnings];
+    notes.push(key ? scan(key, { count }) : scan('warningUnknown', { code, count }));
+  }
+  if (props.omittedCount) notes.push(scan('omitted', { count: props.omittedCount }));
+  return notes;
+});
+watch(scanNotes, notes => { scanDetails.value = notes.length > 0; }, { immediate: true });
 const query = ref('');
 const navigation = computed(() => buildNavigation(props, query.value));
 const expanded = ref<string[]>([...navigation.value.autoExpanded]);
@@ -132,12 +173,19 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
     <header class="workspace-header">
       <FolderGit2 :size="19" aria-hidden="true" class="workspace-icon" />
       <div class="workspace-title"><strong>{{ text('workspace') }}</strong><span v-if="scopeRoot" :title="scopeRoot">{{ navigationScopeName(scopeRoot) }}</span></div>
-      <button type="button" class="icon-button" :disabled="busy" :title="text('open')" :aria-label="text('open')" @click="emit('open')"><Plus :size="15" aria-hidden="true" /></button>
+      <Button type="button" class="icon-button" :disabled="busy" :title="text('open')" :aria-label="text('open')" @click="emit('open')"><Plus :size="15" aria-hidden="true" /></Button>
     </header>
     <label class="repository-search">
       <Search :size="13" aria-hidden="true" />
-      <input v-model="query" type="search" :placeholder="text('search')" :aria-label="text('search')" autocomplete="off" @keydown.stop />
+      <Input v-model="query" type="search" :placeholder="text('search')" :aria-label="text('search')" autocomplete="off" @keydown.stop />
     </label>
+    <section v-if="scanMessage" class="scan-status">
+      <Notice :role="scanError ? 'alert' : 'status'">{{ resolveText(scanMessage, locale) }}</Notice>
+      <Disclosure v-if="scanNotes.length" v-model="scanDetails">
+        <template #label>{{ resolveText(scan('details'), locale) }}</template>
+        <p v-for="(note, index) in scanNotes" :key="index">{{ resolveText(note, locale) }}</p>
+      </Disclosure>
+    </section>
     <div ref="treeViewport" class="tree-scroll">
       <TreeRoot
         v-slot="{ flattenItems }" v-model:expanded="treeExpanded" :items="navigation.roots" :model-value="selectedNode"
@@ -160,12 +208,12 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
             <div class="repository-row-header" :data-viewport-repository-path="item.value.repo.path">
             <div class="repository-identity">
               <span class="chevron-host" @click.stop @keydown.stop>
-                <button v-if="item.value.children" type="button" tabindex="-1" class="icon-button chevron" :aria-expanded="isExpanded" :aria-label="`${text(isExpanded ? 'collapse' : 'expand')} ${item.value.label}`" @click="toggle(item.value, $event)"><ChevronDown v-if="isExpanded" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" /></button>
+                <DisclosureButton v-if="item.value.children" type="button" tabindex="-1" class="icon-button chevron" :expanded="isExpanded" :aria-label="`${text(isExpanded ? 'collapse' : 'expand')} ${item.value.label}`" @click="toggle(item.value, $event)"><ChevronDown v-if="isExpanded" :size="12" aria-hidden="true" /><ChevronRight v-else :size="12" aria-hidden="true" /></DisclosureButton>
               </span>
               <FolderGit2 :size="14" aria-hidden="true" class="repository-icon" />
               <span class="repository-name" :title="item.value.repo.path">{{ item.value.label }}</span>
               <span v-if="!item.value.repo.branch && item.value.repo.head" class="detached-state">HEAD</span>
-              <span class="change-count" :title="changeTitle(item.value.repo)" :aria-label="changeTitle(item.value.repo)">{{ navigationCount(item.value.repo.changes) }}</span>
+              <Badge class="change-count" :title="changeTitle(item.value.repo)" :aria-label="changeTitle(item.value.repo)">{{ navigationCount(item.value.repo.changes) }}</Badge>
               <span class="menu-host" @click.stop @keydown.stop>
                 <RepositoryMenu
                   :repo-path="item.value.repo.path" :repo-name="item.value.repo.name" :generation="generation"
@@ -176,10 +224,10 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
               </span>
             </div>
             <div class="repository-actions" @click.stop @keydown.stop>
-              <button type="button" class="branch-button" :disabled="busy || item.value.repo.initialized === false" :title="branchTitle(item.value.repo)" :aria-label="branchTitle(item.value.repo)" @click="action('checkout', item.value.repo)"><GitBranch :size="11" aria-hidden="true" /><span>{{ navigationBranch(item.value.repo, locale) }}</span><ChevronDown :size="10" aria-hidden="true" /></button>
+              <Button type="button" class="branch-button" :disabled="busy || item.value.repo.initialized === false" :title="branchTitle(item.value.repo)" :aria-label="branchTitle(item.value.repo)" @click="action('checkout', item.value.repo)"><GitBranch :size="11" aria-hidden="true" /><span>{{ navigationBranch(item.value.repo, locale) }}</span><ChevronDown :size="10" aria-hidden="true" /></Button>
               <div class="fixed-actions">
-                <span class="tracking-count" :title="navigationTracking(item.value.repo, locale)" :aria-label="navigationTracking(item.value.repo, locale)"><ArrowUp :size="10" aria-hidden="true" />{{ navigationCount(item.value.repo.ahead) }}<ArrowDown :size="10" aria-hidden="true" />{{ navigationCount(item.value.repo.behind) }}</span>
-                <button type="button" class="icon-button refresh-button" :disabled="busy || item.value.repo.initialized === false" :title="actionLabel('refresh', item.value.repo)" :aria-label="actionLabel('refresh', item.value.repo)" @click="refresh(item.value.repo.path)"><RefreshCw :size="11" aria-hidden="true" /></button>
+                <Badge class="tracking-count" :title="navigationTracking(item.value.repo, locale)" :aria-label="navigationTracking(item.value.repo, locale)"><ArrowUp :size="10" aria-hidden="true" />{{ navigationCount(item.value.repo.ahead) }}<ArrowDown :size="10" aria-hidden="true" />{{ navigationCount(item.value.repo.behind) }}</Badge>
+                <Button type="button" class="icon-button refresh-button" :disabled="busy || item.value.repo.initialized === false" :title="actionLabel('refresh', item.value.repo)" :aria-label="actionLabel('refresh', item.value.repo)" @click="refresh(item.value.repo.path)"><RefreshCw :size="11" aria-hidden="true" /></Button>
               </div>
             </div>
             </div>
@@ -195,9 +243,9 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
             <Archive v-else :size="12" aria-hidden="true" />
             <span class="root-label">{{ label(item.value) }}</span>
             <span v-if="item.value.contextName" class="root-context" :title="item.value.contextPath">{{ item.value.kind === 'directory-root' ? item.value.contextName : `${text('current')}: ${item.value.contextName}` }}</span>
-            <span v-if="item.value.kind === 'submodules-root' && parent" class="root-action-host" @click.stop @keydown.stop><button type="button" class="icon-button" :title="`${text('parent')}: ${parent.name}`" :aria-label="`${text('parent')}: ${parent.name}`" @click="emit('select', parent.path)"><CornerUpLeft :size="12" aria-hidden="true" /></button></span>
-            <span class="node-count" :title="navigationCountLabel(item.value.count, locale)" :aria-label="navigationCountLabel(item.value.count, locale)">{{ navigationCount(item.value.count) }}</span>
-            <span v-if="item.value.kind === 'directory-root' && scopeRoot" class="root-action-host" @click.stop @keydown.stop><button type="button" class="icon-button" :disabled="busy" :title="text('refreshDirectory')" :aria-label="text('refreshDirectory')" @click="refresh(scopeRoot)"><RefreshCw :size="12" aria-hidden="true" /></button></span>
+            <span v-if="item.value.kind === 'submodules-root' && parent" class="root-action-host" @click.stop @keydown.stop><Button type="button" class="icon-button" :title="`${text('parent')}: ${parent.name}`" :aria-label="`${text('parent')}: ${parent.name}`" @click="emit('select', parent.path)"><CornerUpLeft :size="12" aria-hidden="true" /></Button></span>
+            <Badge class="node-count" :title="navigationCountLabel(item.value.count, locale)" :aria-label="navigationCountLabel(item.value.count, locale)">{{ navigationCount(item.value.count) }}</Badge>
+            <span v-if="item.value.kind === 'directory-root' && scopeRoot" class="root-action-host" @click.stop @keydown.stop><Button type="button" class="icon-button" :disabled="busy" :title="text('refreshDirectory')" :aria-label="text('refreshDirectory')" @click="refresh(scopeRoot)"><RefreshCw :size="12" aria-hidden="true" /></Button></span>
           </template>
           <template v-else>
             <span v-if="item.value.kind === 'directory'" class="directory-chevron" aria-hidden="true"><ChevronDown v-if="isExpanded" :size="11" /><ChevronRight v-else :size="11" /></span>
@@ -213,7 +261,7 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
       </TreeRoot>
     </div>
     <footer class="sidebar-footer">
-      <button type="button" class="trust-button" :disabled="!trustPath || busy" @click="trustPath && emit('trust', trustPath)"><ShieldCheck :size="13" aria-hidden="true" /><span>{{ text('trust') }}</span><ChevronRight :size="12" aria-hidden="true" /></button>
+      <Button type="button" class="trust-button" :disabled="!trustPath || busy" @click="trustPath && emit('trust', trustPath)"><ShieldCheck :size="13" aria-hidden="true" /><span>{{ text('trust') }}</span><ChevronRight :size="12" aria-hidden="true" /></Button>
     </footer>
   </aside>
 </template>
@@ -234,6 +282,7 @@ function changeTitle(repo: NavigationRepository): string { return `${repo.name} 
 .repository-search svg { flex-shrink: 0; }
 .repository-search input { width: 100%; min-width: 0; height: 25px; padding: 0; border: 0; background: transparent; color: var(--text); outline: none; font-size: 11px; }
 .repository-search input::placeholder { color: var(--muted); }
+.scan-status { max-height: 25%; overflow: auto; overflow-wrap: anywhere; padding: 0 12px 8px; }
 .tree-scroll { flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable; }
 .repository-tree { width: 100%; min-width: 0; margin: 0; padding: 0 5px 10px; list-style: none; }
 .navigation-item { width: 100%; min-width: 0; border-radius: 3px; outline-offset: -1px; user-select: none; cursor: default; }

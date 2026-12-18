@@ -532,3 +532,16 @@ describe('real Vue/Reka component rendering', () => {
     expect(menu).toContain('resolveText(actionLabel(');
   });
 });
+
+it('distinguishes partial scans, warnings, client omissions, cancellation and errors without translating native detail', async () => {
+  const discovery = { root: '/scope', complete: false, repositories: [candidate('/scope/raw', ['raw'])], limit: 'output', entries: 10, directories: 4,
+    warnings: ['permission-denied', 'io', 'outside-root', 'link-skipped', 'invalid-path', 'native-code'].map((code, i) => ({ code, count: i + 1 })) };
+  const render = (extra: Parameters<typeof sidebarProps>[0] = {}) => renderSidebar(sidebarProps({ discovery, ...extra }));
+  initI18n('zh-CN', []); const html = await render();
+  for (const value of ['扫描未完成', '结果大小上限', '无访问权限', '文件系统条目', '范围根目录之外', '重解析点', '无法安全表示', 'native-code']) expect(html).toContain(value);
+  setLanguage('en'); const complete = { ...discovery, complete: true, limit: null, warnings: [] };
+  expect(await render({ discovery: complete, omittedCount: 44 })).toContain('44 additional or invalid results');
+  expect(await render({ cancelled: true })).toContain('Scan cancelled. Previous results remain available');
+  const failed = await render({ scanError: 'EACCES: Native / 原文' }); expect(failed).toContain('Scan failed.'); expect(failed).toContain('EACCES: Native / 原文');
+  expect(await render({ discovery: { ...complete, repositories: [] } })).toContain('No repositories found at this depth');
+});

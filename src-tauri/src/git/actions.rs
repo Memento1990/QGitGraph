@@ -530,7 +530,7 @@ fn pick_args(action: &GitAction, oid: &str, parent_count: usize) -> Result<Vec<S
     Ok(args)
 }
 
-fn reset_args(action: &GitAction, oid: &str) -> Result<Vec<String>> {
+pub(crate) fn reset_args(action: &GitAction, oid: &str) -> Result<Vec<String>> {
     let flag = match action.mode.as_deref().unwrap_or("mixed") {
         "soft" => "--soft",
         "mixed" => "--mixed",
@@ -687,7 +687,14 @@ fn ensure_worktree(repo: &Repository) -> Result<()> {
     Ok(())
 }
 
-fn check_envelope(repo: &Repository, action: &GitAction) -> Result<()> {
+pub(crate) fn new_branch_name(action: &GitAction) -> Result<String> {
+    branch_name(required(
+        action.name.as_deref().or(action.branch.as_deref()),
+        "New branch name",
+    )?)
+}
+
+pub(crate) fn check_envelope(repo: &Repository, action: &GitAction) -> Result<()> {
     if action.repo_id != repo.id {
         return Err(invalid("The action does not belong to this repository."));
     }
@@ -1193,10 +1200,7 @@ impl GitService {
     async fn perform_action(&self, repo: &Repository, action: &GitAction) -> Result<String> {
         match action.kind.as_str() {
             "branch-create" => {
-                let name = branch_name(required(
-                    action.name.as_deref().or(action.branch.as_deref()),
-                    "New branch name",
-                )?)?;
+                let name = new_branch_name(action)?;
                 let oid = self
                     .action_resolve(repo, action, action.target.as_deref().unwrap_or("HEAD"))
                     .await?;
